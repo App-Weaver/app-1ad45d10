@@ -19,7 +19,7 @@ body {
   --cw: min(12.5vw, 92px);
   --ch: calc(var(--cw) * 1.4);
   --gap: min(1.6vw, 14px);
-  --fan-up: calc(var(--ch) * 0.26);
+  --fan-up: calc(var(--ch) * 0.29);
   --fan-down: calc(var(--ch) * 0.1);
 }
 

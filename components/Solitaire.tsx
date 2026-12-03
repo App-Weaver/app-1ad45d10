@@ -53,19 +53,19 @@ function CardFace({ card }: { card: Card }) {
       aria-label={label}
     >
       <div
-        className="absolute left-[7%] top-[3%] flex flex-col items-center font-bold leading-none"
-        style={{ fontSize: "calc(var(--cw) * 0.24)" }}
+        className="absolute left-[6%] top-[2%] flex items-baseline gap-[2%] font-bold leading-none tracking-tight"
+        style={{ fontSize: "calc(var(--cw) * 0.36)" }}
       >
         <span>{RANK_LABEL[card.rank]}</span>
-        <span style={{ fontSize: "calc(var(--cw) * 0.2)" }}>{SUIT_SYMBOL[card.suit]}</span>
+        <span style={{ fontSize: "calc(var(--cw) * 0.24)" }}>{SUIT_SYMBOL[card.suit]}</span>
       </div>
       <div
-        className="absolute bottom-[3%] right-[7%] rotate-180 font-bold leading-none"
-        style={{ fontSize: "calc(var(--cw) * 0.2)" }}
+        className="absolute bottom-[2%] right-[6%] rotate-180 font-bold leading-none tracking-tight"
+        style={{ fontSize: "calc(var(--cw) * 0.36)" }}
       >
         {RANK_LABEL[card.rank]}
       </div>
-      <div className="m-auto pt-[18%]" style={{ fontSize: "calc(var(--cw) * 0.5)" }}>
+      <div className="m-auto leading-none" style={{ fontSize: "calc(var(--cw) * 0.3)" }}>
         {SUIT_SYMBOL[card.suit]}
       </div>
     </div>
@@ -339,48 +339,6 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
       <div className="relative">
         <div className="grid justify-between" style={{ gridTemplateColumns: "repeat(7, var(--cw))" }}>
-          <button
-            onClick={onStockClick}
-            aria-label={game.stock.length ? `Stock, ${game.stock.length} cards` : "Recycle waste"}
-            className="relative"
-          >
-            {game.stock.length > 0 ? (
-              <>
-                <CardBack />
-                <span className="absolute -bottom-5 left-0 right-0 text-center text-xs text-white/70">{game.stock.length}</span>
-              </>
-            ) : (
-              <div className="slot flex items-center justify-center text-3xl text-white/50">
-                {game.waste.length > 0 ? "↻" : ""}
-              </div>
-            )}
-          </button>
-
-          <div className="relative" style={{ height: "var(--ch)" }}>
-            {wasteShown.length === 0 && <div className="slot" />}
-            {wasteShown.map((card, i) => {
-              const isTop = i === wasteShown.length - 1;
-              const src: Source = { type: "waste" };
-              return (
-                <div
-                  key={card.id}
-                  className={`absolute top-0 ${isTop ? "cursor-pointer" : "pointer-events-none"} ${isTop && isSelected(src) ? "rounded-[inherit] ring-4 ring-amber-300" : ""}`}
-                  style={{ left: `calc(var(--cw) * ${i * 0.32})`, borderRadius: "calc(var(--cw) * 0.09)" }}
-                  draggable={isTop}
-                  onDragStart={isTop ? onDragStart(src) : undefined}
-                  onDragEnd={onDragEnd}
-                  onClick={isTop ? () => onSourceClick(src) : undefined}
-                  onDoubleClick={isTop ? () => onDoubleClick(src) : undefined}
-                  data-index={wasteStart + i}
-                >
-                  <CardFace card={card} />
-                </div>
-              );
-            })}
-          </div>
-
-          <div />
-
           {game.foundations.map((pile, index) => {
             const target: Target = { type: "foundation", index };
             const src: Source = { type: "foundation", index };
@@ -409,6 +367,48 @@ export default function Solitaire({ userId, initialStats }: Props) {
               </div>
             );
           })}
+
+          <div className="relative" style={{ height: "var(--ch)" }}>
+            {wasteShown.length === 0 && <div className="slot" />}
+            {wasteShown.map((card, i) => {
+              const isTop = i === wasteShown.length - 1;
+              const src: Source = { type: "waste" };
+              return (
+                <div
+                  key={card.id}
+                  className={`absolute top-0 ${isTop ? "cursor-pointer" : "pointer-events-none"} ${isTop && isSelected(src) ? "rounded-[inherit] ring-4 ring-amber-300" : ""}`}
+                  style={{ left: `calc(var(--cw) * ${i * 0.42})`, borderRadius: "calc(var(--cw) * 0.09)" }}
+                  draggable={isTop}
+                  onDragStart={isTop ? onDragStart(src) : undefined}
+                  onDragEnd={onDragEnd}
+                  onClick={isTop ? () => onSourceClick(src) : undefined}
+                  onDoubleClick={isTop ? () => onDoubleClick(src) : undefined}
+                  data-index={wasteStart + i}
+                >
+                  <CardFace card={card} />
+                </div>
+              );
+            })}
+          </div>
+
+          <div />
+
+          <button
+            onClick={onStockClick}
+            aria-label={game.stock.length ? `Stock, ${game.stock.length} cards` : "Recycle waste"}
+            className="relative"
+          >
+            {game.stock.length > 0 ? (
+              <>
+                <CardBack />
+                <span className="absolute -bottom-5 left-0 right-0 text-center text-xs text-white/70">{game.stock.length}</span>
+              </>
+            ) : (
+              <div className="slot flex items-center justify-center text-3xl text-white/50">
+                {game.waste.length > 0 ? "↻" : ""}
+              </div>
+            )}
+          </button>
         </div>
 
         <div className="mt-8 grid justify-between" style={{ gridTemplateColumns: "repeat(7, var(--cw))" }}>
