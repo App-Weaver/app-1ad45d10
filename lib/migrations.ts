@@ -1,0 +1,25 @@
+export interface Migration {
+  id: string;
+  statements: string[];
+}
+
+// App-owned schema only. The managed neon_auth schema is never touched.
+export const MIGRATIONS: Migration[] = [
+  {
+    id: "0001_solitaire_games",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS solitaire_games (
+        id BIGSERIAL PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        draw_mode SMALLINT NOT NULL CHECK (draw_mode IN (1, 3)),
+        won BOOLEAN NOT NULL,
+        moves INTEGER NOT NULL CHECK (moves >= 0),
+        duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0),
+        score INTEGER NOT NULL CHECK (score >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS solitaire_games_user_created_idx
+        ON solitaire_games (user_id, created_at DESC)`,
+    ],
+  },
+];

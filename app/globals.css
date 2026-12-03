@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+body {
+  font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
+}
+
+.felt {
+  background: radial-gradient(ellipse at top, #1f7a4a 0%, #11593a 55%, #0b3f29 100%);
+  background-attachment: fixed;
+  color: #fff;
+}
+
+.board {
+  --cw: min(12.5vw, 92px);
+  --ch: calc(var(--cw) * 1.4);
+  --gap: min(1.6vw, 14px);
+  --fan-up: calc(var(--ch) * 0.26);
+  --fan-down: calc(var(--ch) * 0.1);
+}
+
+.card {
+  width: var(--cw);
+  height: var(--ch);
+  border-radius: calc(var(--cw) * 0.09);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.card-back {
+  background:
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.12) 0 4px, transparent 4px 8px),
+    linear-gradient(135deg, #1e3a8a, #2563eb);
+  border: 3px solid #fff;
+}
+
+.slot {
+  width: var(--cw);
+  height: var(--ch);
+  border-radius: calc(var(--cw) * 0.09);
+  border: 2px dashed rgba(255, 255, 255, 0.35);
+  background: rgba(0, 0, 0, 0.12);
+}
