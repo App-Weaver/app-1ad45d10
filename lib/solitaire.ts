@@ -16,6 +16,7 @@ export interface GameState {
   drawMode: DrawMode;
   moves: number;
   score: number;
+  tier: number;
 }
 
 export type Source =
@@ -67,6 +68,7 @@ export function newGame(drawMode: DrawMode): GameState {
     drawMode,
     moves: 0,
     score: 0,
+    tier: 3,
   };
 }
 

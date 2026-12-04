@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { recordGameAction } from "@/app/play/actions";
+import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, newGameForTier, nextTier, tierName } from "@/lib/difficulty";
 import { getLocalStats, recordLocalGame } from "@/lib/localStats";
 import type { UserStats } from "@/lib/stats";
 import {
@@ -17,7 +18,6 @@ import {
   isRed,
   isWon,
   move,
-  newGame,
   sameSource,
   type Card,
   type DrawMode,
@@ -38,6 +38,26 @@ interface Saved {
 }
 
 const MAX_HISTORY = 300;
+
+function withNextTier(stats: UserStats | null, mode: DrawMode, tier: number): UserStats | null {
+  if (!stats) return stats;
+  const key = String(mode) as "1" | "3";
+  return { ...stats, modes: { ...stats.modes, [key]: { ...stats.modes[key], nextTier: tier } } };
+}
+
+function TierMeter({ tier }: { tier: number }) {
+  return (
+    <div className="flex items-center gap-2 text-sm" aria-label={`Difficulty: ${tierName(tier)}, level ${tier} of ${MAX_TIER}`}>
+      <span className="text-white/60">Difficulty</span>
+      <span className="flex gap-0.5" aria-hidden>
+        {TIERS.map((_, i) => (
+          <span key={i} className={`h-3 w-1.5 rounded-sm ${i < tier ? "bg-amber-300" : "bg-white/20"}`} />
+        ))}
+      </span>
+      <strong>{tierName(tier)}</strong>
+    </div>
+  );
+}
 
 function formatTime(total: number): string {
   const m = Math.floor(total / 60);
@@ -87,6 +107,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [stats, setStats] = useState<UserStats | null>(initialStats);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
+  const [tierChange, setTierChange] = useState<{ from: number; to: number } | null>(null);
   const dragSrc = useRef<Source | null>(null);
 
   useEffect(() => {
@@ -100,13 +121,18 @@ export default function Solitaire({ userId, initialStats }: Props) {
     } catch {
       restored = null;
     }
+    const initial = userId ? initialStats : getLocalStats();
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setGame(restored?.game ?? newGame(1));
-    if (!userId) setStats(getLocalStats());
+    if (!userId) setStats(initial);
+    setGame(
+      restored
+        ? { ...restored.game, tier: clampTier(restored.game.tier) }
+        : newGameForTier(1, initial?.modes["1"].nextTier ?? DEFAULT_TIER),
+    );
     setElapsed(restored?.elapsed ?? 0);
     setRecorded(restored?.recorded ?? false);
-  }, [storageKey, userId]);
+  }, [storageKey, userId, initialStats]);
 
   useEffect(() => {
     if (!game) return;
@@ -130,11 +156,19 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const record = useCallback(
     async (g: GameState, didWin: boolean, seconds: number) => {
-      const input = { drawMode: g.drawMode, won: didWin, moves: g.moves, durationSeconds: seconds, score: g.score };
+      const input = {
+        drawMode: g.drawMode,
+        won: didWin,
+        moves: g.moves,
+        durationSeconds: seconds,
+        score: g.score,
+        tier: clampTier(g.tier),
+      };
       if (!userId) {
         setStats(recordLocalGame(input));
         return;
       }
+      setStats((s) => withNextTier(s, g.drawMode, nextTier(input.tier, didWin)));
       const result = await recordGameAction(input);
       if (result.ok) setStats(result.stats);
       else setNotice(result.error);
@@ -164,8 +198,17 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const startNew = useCallback(
     (mode: DrawMode) => {
-      if (game && game.moves > 0 && !recorded && !isWon(game)) void record(game, false, elapsed);
-      setGame(newGame(mode));
+      const abandoning = !!game && game.moves > 0 && !recorded && !isWon(game);
+      if (abandoning) void record(game, false, elapsed);
+      let tier = stats?.modes[String(mode) as "1" | "3"].nextTier ?? DEFAULT_TIER;
+      if (game && game.drawMode === mode) {
+        const current = clampTier(game.tier);
+        tier = isWon(game) ? nextTier(current, true) : abandoning ? nextTier(current, false) : current;
+        setTierChange(tier !== current ? { from: current, to: tier } : null);
+      } else {
+        setTierChange(null);
+      }
+      setGame(newGameForTier(mode, tier));
       setHistory([]);
       setElapsed(0);
       setRecorded(false);
@@ -173,12 +216,12 @@ export default function Solitaire({ userId, initialStats }: Props) {
       setAutoRunning(false);
       setNotice(null);
     },
-    [game, recorded, elapsed, record],
+    [game, recorded, elapsed, record, stats],
   );
 
   const changeMode = (mode: DrawMode) => {
     if (!game || mode === game.drawMode) return;
-    if (game.moves > 0 && !won && !window.confirm("Switching modes starts a new game. The current game counts as a loss. Continue?")) {
+    if (game.moves > 0 && !won && !window.confirm("Switching modes starts a new game. The current game counts as a loss and your next Draw " + game.drawMode + " deal will be easier. Continue?")) {
       return;
     }
     startNew(mode);
@@ -186,7 +229,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const onNewGame = () => {
     if (!game) return;
-    if (game.moves > 0 && !won && !window.confirm("Start a new game? The current game counts as a loss.")) return;
+    if (game.moves > 0 && !won && !window.confirm("Start a new game? The current game counts as a loss and the next deal will be easier.")) return;
     startNew(game.drawMode);
   };
 
@@ -285,6 +328,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const wasteShown = game.drawMode === 3 ? game.waste.slice(-3) : game.waste.slice(-1);
   const wasteStart = game.waste.length - wasteShown.length;
   const modeStats = stats?.modes[String(game.drawMode) as "1" | "3"];
+  const tier = clampTier(game.tier);
+  const tierAfterWin = nextTier(tier, true);
 
   return (
     <main className="board mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-4 px-2 py-4 sm:px-4">
@@ -330,6 +375,17 @@ export default function Solitaire({ userId, initialStats }: Props) {
             New game
           </button>
         </div>
+      </div>
+
+      <div className="-mt-2 flex flex-wrap items-center justify-between gap-2">
+        <TierMeter tier={tier} />
+        {tierChange && game.moves === 0 && (
+          <p role="status" className="text-sm text-amber-200">
+            {tierChange.to > tierChange.from
+              ? `Nice win! Difficulty up to ${tierName(tierChange.to)}.`
+              : `Difficulty eased to ${tierName(tierChange.to)}.`}
+          </p>
+        )}
       </div>
 
       {notice && (
@@ -460,7 +516,12 @@ export default function Solitaire({ userId, initialStats }: Props) {
             <div className="rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
               <h2 className="text-3xl font-extrabold text-emerald-700">You won!</h2>
               <p className="mt-2 text-slate-600">
-                Draw {game.drawMode} · {game.moves} moves · {formatTime(elapsed)} · {game.score} points
+                Draw {game.drawMode} · {tierName(tier)} · {game.moves} moves · {formatTime(elapsed)} · {game.score} points
+              </p>
+              <p className="mt-1 text-sm font-semibold text-emerald-800">
+                {tierAfterWin > tier
+                  ? `Next game: ${tierName(tierAfterWin)} (harder)`
+                  : `You're at the top difficulty: ${tierName(tier)}`}
               </p>
               <button
                 onClick={() => startNew(game.drawMode)}
@@ -519,6 +580,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
                     <li key={g.id} className="flex justify-between gap-2">
                       <span className={g.won ? "text-amber-300" : "text-white/70"}>{g.won ? "Won" : "Lost"}</span>
                       <span>Draw {g.drawMode}</span>
+                      <span className="text-white/70">{g.tier === null ? "—" : tierName(g.tier)}</span>
                       <span>{g.moves} moves</span>
                       <span>{formatTime(g.durationSeconds)}</span>
                       <span>{g.score} pts</span>
@@ -532,6 +594,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
           <p className="text-white/60">Stats are unavailable right now.</p>
         )}
         <p className="mt-3 text-xs text-white/50">
+          Win to move up a difficulty level, lose to move down. There are {MAX_TIER} levels per draw mode, from{" "}
+          {TIERS[0]} to {TIERS[MAX_TIER - 1]}.
+          <br />
           Tip: click a card then a destination, drag and drop, or double-click to send a card to the foundation.
         </p>
       </section>

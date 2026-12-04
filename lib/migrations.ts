@@ -22,4 +22,11 @@ export const MIGRATIONS: Migration[] = [
         ON solitaire_games (user_id, created_at DESC)`,
     ],
   },
+  {
+    id: "0002_solitaire_games_tier",
+    statements: [
+      `ALTER TABLE solitaire_games
+        ADD COLUMN IF NOT EXISTS tier SMALLINT CHECK (tier BETWEEN 1 AND 5)`,
+    ],
+  },
 ];

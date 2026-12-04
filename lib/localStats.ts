@@ -1,13 +1,18 @@
+import { MAX_TIER, MIN_TIER, nextTier } from "./difficulty";
 import type { DrawMode } from "./solitaire";
 import type { GameResultInput, ModeStats, RecentGame, UserStats } from "./stats";
 
 const KEY = "solitaire:v1:guest:results";
 const MAX_RESULTS = 1000;
 
-interface StoredResult extends GameResultInput {
+interface StoredResult extends Omit<GameResultInput, "tier"> {
   id: string;
   createdAt: string;
+  tier?: number;
 }
+
+const validTier = (t: unknown): t is number =>
+  typeof t === "number" && Number.isInteger(t) && t >= MIN_TIER && t <= MAX_TIER;
 
 function isResult(v: unknown): v is StoredResult {
   if (!v || typeof v !== "object") return false;
@@ -19,7 +24,8 @@ function isResult(v: unknown): v is StoredResult {
     typeof r.moves === "number" &&
     typeof r.durationSeconds === "number" &&
     typeof r.score === "number" &&
-    typeof r.createdAt === "string"
+    typeof r.createdAt === "string" &&
+    (r.tier === undefined || validTier(r.tier))
   );
 }
 
@@ -37,19 +43,21 @@ export function computeStats(results: StoredResult[]): UserStats {
   for (const mode of [1, 3] as DrawMode[]) {
     const games = results.filter((r) => r.drawMode === mode);
     const wins = games.filter((r) => r.won);
+    const last = games[games.length - 1];
     const s: ModeStats = {
       drawMode: mode,
       played: games.length,
       wins: wins.length,
       bestTime: wins.length ? Math.min(...wins.map((r) => r.durationSeconds)) : null,
       bestScore: wins.length ? Math.max(...wins.map((r) => r.score)) : null,
+      nextTier: nextTier(last ? (last.tier ?? null) : null, last?.won ?? false),
     };
     modes[String(mode) as "1" | "3"] = s;
   }
   const recent: RecentGame[] = [...results]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 8)
-    .map((r) => ({ ...r }));
+    .map((r) => ({ ...r, tier: r.tier ?? null }));
   return { modes, recent };
 }
 
