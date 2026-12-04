@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { recordGameAction } from "@/app/play/actions";
+import { getLocalStats, recordLocalGame } from "@/lib/localStats";
 import type { UserStats } from "@/lib/stats";
 import {
   RANK_LABEL,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/solitaire";
 
 interface Props {
-  userId: string;
+  userId: string | null;
   initialStats: UserStats | null;
 }
 
@@ -77,7 +78,7 @@ function CardBack() {
 }
 
 export default function Solitaire({ userId, initialStats }: Props) {
-  const storageKey = `solitaire:v1:${userId}`;
+  const storageKey = `solitaire:v1:${userId ?? "guest"}`;
   const [game, setGame] = useState<GameState | null>(null);
   const [history, setHistory] = useState<GameState[]>([]);
   const [elapsed, setElapsed] = useState(0);
@@ -102,9 +103,10 @@ export default function Solitaire({ userId, initialStats }: Props) {
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setGame(restored?.game ?? newGame(1));
+    if (!userId) setStats(getLocalStats());
     setElapsed(restored?.elapsed ?? 0);
     setRecorded(restored?.recorded ?? false);
-  }, [storageKey]);
+  }, [storageKey, userId]);
 
   useEffect(() => {
     if (!game) return;
@@ -128,17 +130,16 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const record = useCallback(
     async (g: GameState, didWin: boolean, seconds: number) => {
-      const result = await recordGameAction({
-        drawMode: g.drawMode,
-        won: didWin,
-        moves: g.moves,
-        durationSeconds: seconds,
-        score: g.score,
-      });
+      const input = { drawMode: g.drawMode, won: didWin, moves: g.moves, durationSeconds: seconds, score: g.score };
+      if (!userId) {
+        setStats(recordLocalGame(input));
+        return;
+      }
+      const result = await recordGameAction(input);
       if (result.ok) setStats(result.stats);
       else setNotice(result.error);
     },
-    [],
+    [userId],
   );
 
   useEffect(() => {
@@ -473,7 +474,12 @@ export default function Solitaire({ userId, initialStats }: Props) {
       </div>
 
       <section className="mt-auto rounded-xl bg-black/25 p-4 text-sm">
-        <h2 className="mb-3 font-semibold">Your stats</h2>
+        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-semibold">Your stats</h2>
+          <span className="text-xs text-white/60">
+            {userId ? "Saved to your account" : "Saved in this browser"}
+          </span>
+        </div>
         {stats ? (
           <div className="grid gap-4 sm:grid-cols-2">
             <table className="w-full text-left tabular-nums">

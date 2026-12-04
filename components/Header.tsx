@@ -10,11 +10,11 @@ export default async function Header() {
         <span aria-hidden className="text-2xl">♠</span> Solitaire
       </Link>
       <nav className="flex items-center gap-3 text-sm">
+        <Link href="/play" className="rounded-md px-3 py-1.5 font-medium hover:bg-white/10">
+          Play
+        </Link>
         {user ? (
           <>
-            <Link href="/play" className="rounded-md px-3 py-1.5 font-medium hover:bg-white/10">
-              Play
-            </Link>
             <span className="hidden text-white/70 sm:inline">{user.name || user.email}</span>
             <form action={signOutAction}>
               <button type="submit" className="rounded-md bg-white/15 px-3 py-1.5 font-medium hover:bg-white/25">
@@ -23,14 +23,9 @@ export default async function Header() {
             </form>
           </>
         ) : (
-          <>
-            <Link href="/auth/sign-in" className="rounded-md px-3 py-1.5 font-medium hover:bg-white/10">
-              Sign in
-            </Link>
-            <Link href="/auth/sign-up" className="rounded-md bg-white px-3 py-1.5 font-semibold text-emerald-800 hover:bg-white/90">
-              Sign up
-            </Link>
-          </>
+          <Link href="/auth/sign-in" className="rounded-md bg-white px-3 py-1.5 font-semibold text-emerald-800 hover:bg-white/90">
+            Sign in
+          </Link>
         )}
       </nav>
     </header>

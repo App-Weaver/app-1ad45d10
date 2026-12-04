@@ -2,9 +2,10 @@
 
 Klondike solitaire built with the Next.js App Router, with **Draw 1** and **Draw 3** modes.
 
-- Email/password sign-up and sign-in via the Neon Auth Next.js SDK (`@neondatabase/auth`).
-- Sessions are verified on the server (`proxy.ts` plus `getSession()` in the `/play` page and server actions) before any game data is read or written.
-- Finished games (wins and abandoned games) are stored per user in Neon Postgres; stats show games played, wins, win rate, best time and best score per mode.
+- No account needed: guests can play right away, and their game results and stats are saved in the browser (`localStorage`).
+- Optional sign-in with email/password or Google via the Neon Auth Next.js SDK (`@neondatabase/auth`). Google must be enabled as an OAuth provider for the project in the Neon Auth console, and the deployment domain must be a trusted domain.
+- For signed-in users, sessions are verified on the server (`getSession()` in the `/play` page and server actions) before account data is read or written, and finished games are stored in Neon Postgres. `proxy.ts` runs Neon Auth's middleware on every page to complete the Google OAuth flow and refresh sessions, without forcing sign-in.
+- Stats show games played, wins, win rate, best time and best score per mode.
 - The in-progress game is kept in the browser's `localStorage`, so a refresh resumes the deal.
 
 ## How to play

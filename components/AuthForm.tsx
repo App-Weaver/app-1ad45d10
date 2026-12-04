@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useActionState } from "react";
 import type { AuthFormState } from "@/app/auth/actions";
+import GoogleButton from "./GoogleButton";
 
 interface Props {
   mode: "sign-in" | "sign-up";
@@ -17,8 +18,14 @@ export default function AuthForm({ mode, action }: Props) {
     <div className="w-full max-w-sm rounded-2xl bg-white/95 p-8 text-slate-900 shadow-2xl">
       <h1 className="mb-1 text-2xl font-bold">{isSignUp ? "Create your account" : "Welcome back"}</h1>
       <p className="mb-6 text-sm text-slate-600">
-        {isSignUp ? "Sign up to play and track your stats." : "Sign in to continue your games."}
+        {isSignUp ? "Sign up to save your stats to your account." : "Sign in to save your stats to your account."}
       </p>
+      <GoogleButton />
+      <div className="my-5 flex items-center gap-3 text-xs uppercase tracking-wide text-slate-400">
+        <span className="h-px flex-1 bg-slate-200" />
+        or
+        <span className="h-px flex-1 bg-slate-200" />
+      </div>
       <form action={formAction} className="flex flex-col gap-4">
         {isSignUp && (
           <label className="flex flex-col gap-1 text-sm font-medium">
@@ -75,6 +82,11 @@ export default function AuthForm({ mode, action }: Props) {
           className="font-semibold text-emerald-700 hover:underline"
         >
           {isSignUp ? "Sign in" : "Create an account"}
+        </Link>
+      </p>
+      <p className="mt-2 text-center text-sm">
+        <Link href="/play" className="text-slate-500 hover:text-slate-700 hover:underline">
+          Continue as guest
         </Link>
       </p>
     </div>
