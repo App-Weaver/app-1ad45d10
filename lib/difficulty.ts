@@ -8,13 +8,16 @@ import {
   type GameState,
   type Source,
 } from "./solitaire";
+import { solve } from "./solver";
 
 export const TIERS = ["Beginner", "Easy", "Medium", "Hard", "Expert"] as const;
 export const MIN_TIER = 1;
 export const MAX_TIER = TIERS.length;
 export const DEFAULT_TIER = 3;
 
-const CANDIDATES = 120;
+const WINNABLE_CANDIDATES = 24;
+const MAX_ATTEMPTS = 400;
+const SOLVER_BUDGET = 5_000;
 
 export function clampTier(tier: unknown): number {
   const n = typeof tier === "number" && Number.isFinite(tier) ? Math.round(tier) : DEFAULT_TIER;
@@ -100,16 +103,21 @@ export function rateDeal(deal: GameState): number {
 }
 
 /**
- * Deals a game for the given tier by rating a batch of random deals and
- * picking one from the matching difficulty band: tier 1 takes the easiest
- * deals, the middle tier a typical deal, and the top tier the hardest.
+ * Deals a game for the given tier. Only deals the solver has proven winnable
+ * are considered; each is rated by how poorly a greedy player does on it and
+ * how much searching the solver needed, and the pick comes from the band that
+ * matches the tier: tier 1 takes the easiest deals, the top tier the hardest.
  */
 export function newGameForTier(drawMode: DrawMode, tier: number): GameState {
   const t = clampTier(tier);
-  const rated = Array.from({ length: CANDIDATES }, () => {
+  const rated: { game: GameState; score: number }[] = [];
+  for (let attempts = 0; rated.length < WINNABLE_CANDIDATES && (attempts < MAX_ATTEMPTS || rated.length === 0); attempts++) {
     const game = newGame(drawMode);
-    return { game, score: rateDeal(game) + Math.random() * 0.01 };
-  }).sort((a, b) => a.score - b.score);
+    const result = solve(game, SOLVER_BUDGET);
+    if (!result.solved) continue;
+    rated.push({ game, score: rateDeal(game) + 2 * Math.log2(1 + result.nodes) + Math.random() * 0.01 });
+  }
+  rated.sort((a, b) => a.score - b.score);
   const center = ((t - MIN_TIER) / (MAX_TIER - MIN_TIER)) * (rated.length - 1);
   const halfBand = rated.length * 0.06;
   const lo = Math.max(0, Math.round(center - halfBand));

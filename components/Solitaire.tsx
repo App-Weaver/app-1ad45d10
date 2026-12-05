@@ -2,7 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { recordGameAction } from "@/app/play/actions";
-import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, newGameForTier, nextTier, tierName } from "@/lib/difficulty";
+import { dealGame } from "@/lib/dealer";
+import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
 import { getLocalStats, recordLocalGame } from "@/lib/localStats";
 import type { UserStats } from "@/lib/stats";
 import {
@@ -108,6 +109,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
   const [tierChange, setTierChange] = useState<{ from: number; to: number } | null>(null);
+  const [dealing, setDealing] = useState(false);
+  const dealId = useRef(0);
   const dragSrc = useRef<Source | null>(null);
 
   useEffect(() => {
@@ -125,13 +128,19 @@ export default function Solitaire({ userId, initialStats }: Props) {
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (!userId) setStats(initial);
-    setGame(
-      restored
-        ? { ...restored.game, tier: clampTier(restored.game.tier) }
-        : newGameForTier(1, initial?.modes["1"].nextTier ?? DEFAULT_TIER),
-    );
-    setElapsed(restored?.elapsed ?? 0);
-    setRecorded(restored?.recorded ?? false);
+    if (restored) {
+      setGame({ ...restored.game, tier: clampTier(restored.game.tier) });
+      setElapsed(restored.elapsed ?? 0);
+      setRecorded(restored.recorded ?? false);
+      return;
+    }
+    const id = ++dealId.current;
+    void dealGame(1, initial?.modes["1"].nextTier ?? DEFAULT_TIER).then((g) => {
+      if (id !== dealId.current) return;
+      setGame(g);
+      setElapsed(0);
+      setRecorded(false);
+    });
   }, [storageKey, userId, initialStats]);
 
   useEffect(() => {
@@ -144,7 +153,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   }, [game, elapsed, recorded, storageKey]);
 
   const won = game ? isWon(game) : false;
-  const running = !!game && game.moves > 0 && !won;
+  const running = !!game && game.moves > 0 && !won && !dealing;
 
   useEffect(() => {
     if (!running) return;
@@ -199,7 +208,10 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const startNew = useCallback(
     (mode: DrawMode) => {
       const abandoning = !!game && game.moves > 0 && !recorded && !isWon(game);
-      if (abandoning) void record(game, false, elapsed);
+      if (abandoning) {
+        setRecorded(true);
+        void record(game, false, elapsed);
+      }
       let tier = stats?.modes[String(mode) as "1" | "3"].nextTier ?? DEFAULT_TIER;
       if (game && game.drawMode === mode) {
         const current = clampTier(game.tier);
@@ -208,19 +220,25 @@ export default function Solitaire({ userId, initialStats }: Props) {
       } else {
         setTierChange(null);
       }
-      setGame(newGameForTier(mode, tier));
-      setHistory([]);
-      setElapsed(0);
-      setRecorded(false);
       setSelected(null);
       setAutoRunning(false);
-      setNotice(null);
+      setDealing(true);
+      const id = ++dealId.current;
+      void dealGame(mode, tier).then((g) => {
+        if (id !== dealId.current) return;
+        setGame(g);
+        setHistory([]);
+        setElapsed(0);
+        setRecorded(false);
+        setNotice(null);
+        setDealing(false);
+      });
     },
     [game, recorded, elapsed, record, stats],
   );
 
   const changeMode = (mode: DrawMode) => {
-    if (!game || mode === game.drawMode) return;
+    if (!game || dealing || mode === game.drawMode) return;
     if (game.moves > 0 && !won && !window.confirm("Switching modes starts a new game. The current game counts as a loss and your next Draw " + game.drawMode + " deal will be easier. Continue?")) {
       return;
     }
@@ -228,13 +246,13 @@ export default function Solitaire({ userId, initialStats }: Props) {
   };
 
   const onNewGame = () => {
-    if (!game) return;
+    if (!game || dealing) return;
     if (game.moves > 0 && !won && !window.confirm("Start a new game? The current game counts as a loss and the next deal will be easier.")) return;
     startNew(game.drawMode);
   };
 
   const undo = () => {
-    if (won || history.length === 0) return;
+    if (won || dealing || history.length === 0) return;
     setGame(history[history.length - 1]);
     setHistory((h) => h.slice(0, -1));
     setSelected(null);
@@ -251,7 +269,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   }, [autoRunning, game]);
 
   if (!game) {
-    return <div className="flex flex-1 items-center justify-center text-white/80">Shuffling…</div>;
+    return <div className="flex flex-1 items-center justify-center text-white/80">Shuffling a winnable deal…</div>;
   }
 
   const targetOf = (src: Source): Target | null =>
@@ -263,7 +281,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   };
 
   const onSourceClick = (src: Source) => {
-    if (autoRunning || won) return;
+    if (autoRunning || won || dealing) return;
     if (selected) {
       if (sameSource(selected, src)) {
         setSelected(null);
@@ -276,22 +294,22 @@ export default function Solitaire({ userId, initialStats }: Props) {
   };
 
   const onEmptyClick = (target: Target) => {
-    if (autoRunning || won) return;
+    if (autoRunning || won || dealing) return;
     if (selected) tryMoveTo(target);
   };
 
   const onDoubleClick = (src: Source) => {
-    if (autoRunning || won) return;
+    if (autoRunning || won || dealing) return;
     if (!apply(autoMoveToFoundation(game, src))) apply(autoMoveAnywhere(game, src));
   };
 
   const onStockClick = () => {
-    if (autoRunning || won) return;
+    if (autoRunning || won || dealing) return;
     apply(draw(game));
   };
 
   const onDragStart = (src: Source) => (e: DragEvent) => {
-    if (autoRunning || won || !getMovableCards(game, src)) {
+    if (autoRunning || won || dealing || !getMovableCards(game, src)) {
       e.preventDefault();
       return;
     }
@@ -341,6 +359,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
               role="radio"
               aria-checked={game.drawMode === m}
               onClick={() => changeMode(m)}
+              disabled={dealing}
               className={`rounded-md px-3 py-1.5 transition ${game.drawMode === m ? "bg-white text-emerald-800 shadow" : "text-white/80 hover:text-white"}`}
             >
               Draw {m}
@@ -366,12 +385,16 @@ export default function Solitaire({ userId, initialStats }: Props) {
           )}
           <button
             onClick={undo}
-            disabled={history.length === 0 || won || autoRunning}
+            disabled={history.length === 0 || won || autoRunning || dealing}
             className="rounded-md bg-white/15 px-3 py-1.5 hover:bg-white/25 disabled:opacity-40"
           >
             Undo
           </button>
-          <button onClick={onNewGame} className="rounded-md bg-white px-3 py-1.5 text-emerald-800 hover:bg-white/90">
+          <button
+            onClick={onNewGame}
+            disabled={dealing}
+            className="rounded-md bg-white px-3 py-1.5 text-emerald-800 hover:bg-white/90 disabled:opacity-60"
+          >
             New game
           </button>
         </div>
@@ -511,7 +534,13 @@ export default function Solitaire({ userId, initialStats }: Props) {
           })}
         </div>
 
-        {won && (
+        {dealing && (
+          <div role="status" className="absolute inset-0 flex items-start justify-center rounded-xl bg-emerald-950/60 pt-24">
+            <p className="rounded-lg bg-black/50 px-5 py-3 font-semibold">Shuffling a winnable deal…</p>
+          </div>
+        )}
+
+        {won && !dealing && (
           <div className="absolute inset-0 flex items-start justify-center pt-24">
             <div className="rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
               <h2 className="text-3xl font-extrabold text-emerald-700">You won!</h2>
