@@ -103,14 +103,14 @@ export default function DailyPanel({ today, daily, loaded, signedIn, onSaveName,
     <section aria-labelledby="daily-heading" className="rounded-xl bg-black/25 p-4 text-sm">
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h2 id="daily-heading" className="font-semibold">
-          Daily challenge <span className="font-normal text-white/60">· {formatDay(today)} (UTC)</span>
+          Daily challenge <span className="font-normal text-white/60">· {formatDay(today)}</span>
         </h2>
         <span className="text-white/80">
           Streak: <strong className="text-amber-300">{streak}</strong> day{streak === 1 ? "" : "s"}
         </span>
       </div>
       <p className="mb-3 text-xs text-white/60">
-        Everyone gets the same winnable deal each day. You get one try per draw mode.
+        Everyone gets the same winnable deal each day. A new one starts at midnight your time. You get one try per draw mode.
       </p>
       <div className="grid gap-2 sm:grid-cols-2">
         {([1, 3] as DrawMode[]).map((m) => {

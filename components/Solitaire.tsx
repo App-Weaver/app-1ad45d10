@@ -8,7 +8,7 @@ import {
   recordGameAction,
   setDisplayNameAction,
 } from "@/app/play/actions";
-import { dailyStreak, formatDay, utcDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
+import { dailyStreak, formatDay, localDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import { dealDaily, dealGame, findHint, findSolution } from "@/lib/dealer";
 import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
 import { getLocalDaily, recordLocalDaily } from "@/lib/localDaily";
@@ -206,7 +206,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   );
 
   useEffect(() => {
-    const d = utcDay();
+    const d = localDay();
     const startStats = userId ? initialStatsRef.current : getLocalStats();
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -226,6 +226,29 @@ export default function Solitaire({ userId, initialStats }: Props) {
     if (saved) showGame("classic", saved);
     else dealInto("classic", 1, startStats?.modes["1"].nextTier ?? DEFAULT_TIER, null);
   }, [userId, readSaved, showGame, dealInto]);
+
+  // Roll the daily panel over at local midnight while the page stays open.
+  useEffect(() => {
+    if (!today) return;
+    const check = () => {
+      const now = localDay();
+      if (now === today) return;
+      setToday(now);
+      void loadDailyAction(now).then((info) =>
+        setDaily((d) =>
+          userId
+            ? info
+            : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? d?.displayName ?? null },
+        ),
+      );
+    };
+    const id = window.setInterval(check, 60_000);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [today, userId]);
 
   useEffect(() => {
     if (!game) return;

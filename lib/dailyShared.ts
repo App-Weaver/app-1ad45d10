@@ -27,9 +27,18 @@ export interface DailyInfo {
   displayName: string | null;
 }
 
-/** Daily challenges roll over at midnight UTC so everyone shares the same deal. */
-export function utcDay(date = new Date()): string {
+const pad = (n: number) => String(n).padStart(2, "0");
+
+function utcDay(date: Date): string {
   return date.toISOString().slice(0, 10);
+}
+
+/**
+ * The player's calendar date in their own timezone. Daily challenges roll over
+ * at local midnight; everyone on the same date gets the same deal.
+ */
+export function localDay(date = new Date()): string {
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
 function addDays(day: string, delta: number): string {
@@ -38,11 +47,14 @@ function addDays(day: string, delta: number): string {
   return utcDay(d);
 }
 
-/** Results are accepted for today or yesterday (UTC), to allow games that cross midnight. */
+/**
+ * Accepts any date that is currently "today" somewhere (UTC-12 to UTC+14), plus
+ * the day before it, so games that cross local midnight still count.
+ */
 export function isValidDailyDay(day: string, now = new Date()): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return false;
   const today = utcDay(now);
-  return day === today || day === addDays(today, -1) || day === addDays(today, 1);
+  return day >= addDays(today, -2) && day <= addDays(today, 1);
 }
 
 /** Consecutive days with a finished daily game, ending today (or yesterday if today isn't played yet). */
