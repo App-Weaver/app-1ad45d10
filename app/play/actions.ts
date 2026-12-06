@@ -5,7 +5,7 @@ import { getCurrentUser } from "@/lib/auth/session";
 import { getDailyInfo, getDisplayName, insertDailyResult, saveDisplayName } from "@/lib/daily";
 import { isValidDailyDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import { DISPLAY_NAME_MAX, DISPLAY_NAME_MIN, cleanDisplayName, getPlayer } from "@/lib/player";
-import { getUserStats, insertGameResult, type UserStats } from "@/lib/stats";
+import { getUserStats, importGuestResults, insertGameResult, type ImportedResult, type UserStats } from "@/lib/stats";
 
 function isInt(n: unknown, max: number): n is number {
   return typeof n === "number" && Number.isInteger(n) && n >= 0 && n <= max;
@@ -109,5 +109,60 @@ export async function setDisplayNameAction(input: { name: unknown; today: unknow
   } catch (error) {
     console.error("Failed to save display name", error);
     return { ok: false, error: "Could not save your display name." };
+  }
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_IMPORT = 1000;
+
+function parseImportedResult(input: unknown, now: number): ImportedResult | null {
+  const { id, drawMode, won, moves, durationSeconds, score, tier, hints, createdAt } = (input ?? {}) as Record<string, unknown>;
+  if (
+    typeof id !== "string" ||
+    id.length === 0 ||
+    id.length > 64 ||
+    (drawMode !== 1 && drawMode !== 3) ||
+    typeof won !== "boolean" ||
+    !isInt(moves, 100_000) ||
+    !isInt(durationSeconds, 7 * 24 * 3600) ||
+    !isInt(score, 1_000_000) ||
+    typeof createdAt !== "string"
+  ) {
+    return null;
+  }
+  const time = Date.parse(createdAt);
+  if (!Number.isFinite(time) || time > now + 5 * 60_000) return null;
+  return {
+    id,
+    drawMode,
+    won,
+    moves,
+    durationSeconds,
+    score,
+    tier: isInt(tier, MAX_TIER) && tier >= MIN_TIER ? tier : null,
+    hints: isInt(hints, 10_000) ? hints : 0,
+    createdAt: new Date(time).toISOString(),
+  };
+}
+
+/** Copies a guest's browser-saved results into the signed-in account. */
+export async function importBrowserGamesAction(input: {
+  browserId: unknown;
+  results: unknown;
+}): Promise<{ ok: true; imported: number; stats: UserStats } | { ok: false; error: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { ok: false, error: "Sign in to copy your games into an account." };
+  const { browserId, results } = input ?? {};
+  if (typeof browserId !== "string" || !UUID.test(browserId)) return { ok: false, error: "Invalid browser id." };
+  if (!Array.isArray(results) || results.length > MAX_IMPORT) return { ok: false, error: "Invalid game results." };
+  const now = Date.now();
+  const parsed = results.map((r) => parseImportedResult(r, now));
+  if (parsed.some((r) => r === null)) return { ok: false, error: "Some saved games are invalid and weren't copied." };
+  try {
+    const imported = await importGuestResults(user.id, browserId.toLowerCase(), parsed as ImportedResult[]);
+    return { ok: true, imported, stats: await getUserStats(user.id) };
+  } catch (error) {
+    console.error("Failed to import browser games", error);
+    return { ok: false, error: "Could not copy your games. Please try again." };
   }
 }

@@ -5,7 +5,7 @@ import type { GameResultInput, ModeStats, RecentGame, UserStats } from "./stats"
 const KEY = "solitaire:v1:guest:results";
 const MAX_RESULTS = 1000;
 
-interface StoredResult extends Omit<GameResultInput, "tier" | "hints"> {
+export interface StoredResult extends Omit<GameResultInput, "tier" | "hints"> {
   id: string;
   createdAt: string;
   tier?: number;
@@ -60,6 +60,48 @@ export function computeStats(results: StoredResult[]): UserStats {
     .slice(0, 8)
     .map((r) => ({ ...r, tier: r.tier ?? null, hints: r.hints ?? 0 }));
   return { modes, recent };
+}
+
+export function getLocalResults(): StoredResult[] {
+  return load();
+}
+
+const BROWSER_ID_KEY = "solitaire:v1:browser-id";
+
+/** Random id for this browser, used to tag results copied into an account so they're never copied twice. */
+export function getBrowserId(): string {
+  try {
+    const existing = window.localStorage.getItem(BROWSER_ID_KEY);
+    if (existing) return existing;
+    const id = crypto.randomUUID();
+    window.localStorage.setItem(BROWSER_ID_KEY, id);
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+const importKey = (userId: string) => `solitaire:v1:import:${userId}`;
+
+/** Browser results this account hasn't copied in or dismissed yet. */
+export function getUnimportedResults(userId: string): StoredResult[] {
+  let since = "";
+  try {
+    since = window.localStorage.getItem(importKey(userId)) ?? "";
+  } catch {
+    /* storage unavailable */
+  }
+  return load().filter((r) => r.createdAt > since);
+}
+
+/** Stops offering results up to now to this account (after copying them or declining). */
+export function markResultsHandled(userId: string, results: StoredResult[]): void {
+  const latest = results.reduce((max, r) => (r.createdAt > max ? r.createdAt : max), "");
+  try {
+    if (latest) window.localStorage.setItem(importKey(userId), latest);
+  } catch {
+    /* storage unavailable */
+  }
 }
 
 export function getLocalStats(): UserStats {

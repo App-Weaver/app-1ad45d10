@@ -66,4 +66,15 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    id: "0006_solitaire_games_browser_import",
+    statements: [
+      `ALTER TABLE solitaire_games
+        ADD COLUMN IF NOT EXISTS source_browser_id TEXT,
+        ADD COLUMN IF NOT EXISTS source_result_id TEXT`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS solitaire_games_browser_import_idx
+        ON solitaire_games (user_id, source_browser_id, source_result_id)
+        WHERE source_result_id IS NOT NULL`,
+    ],
+  },
 ];

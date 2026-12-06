@@ -100,6 +100,50 @@ export async function getUserStats(userId: string): Promise<UserStats> {
   return { modes, recent };
 }
 
+export interface ImportedResult extends Omit<GameResultInput, "tier"> {
+  id: string;
+  createdAt: string;
+  tier: number | null;
+}
+
+/**
+ * Copies browser-saved results into an account in one transaction. Rows are
+ * tagged with the browser and result ids, and a unique index skips anything
+ * already copied. Original timestamps are kept so each mode's latest game, and
+ * with it the difficulty level, carries over.
+ */
+export async function importGuestResults(
+  userId: string,
+  browserId: string,
+  results: ImportedResult[],
+): Promise<number> {
+  if (results.length === 0) return 0;
+  const sql = await getDb();
+  const rows = results.map((r) => ({
+    id: r.id,
+    draw_mode: r.drawMode,
+    won: r.won,
+    moves: r.moves,
+    duration_seconds: r.durationSeconds,
+    score: r.score,
+    tier: r.tier,
+    hints: r.hints,
+    created_at: r.createdAt,
+  }));
+  const [inserted] = await sql.transaction([
+    sql`INSERT INTO solitaire_games
+          (user_id, draw_mode, won, moves, duration_seconds, score, tier, hints, created_at, source_browser_id, source_result_id)
+        SELECT ${userId}, x.draw_mode, x.won, x.moves, x.duration_seconds, x.score, x.tier, x.hints, x.created_at,
+               ${browserId}, x.id
+          FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb) AS x(
+                 id TEXT, draw_mode SMALLINT, won BOOLEAN, moves INTEGER, duration_seconds INTEGER,
+                 score INTEGER, tier SMALLINT, hints INTEGER, created_at TIMESTAMPTZ)
+        ON CONFLICT (user_id, source_browser_id, source_result_id) WHERE source_result_id IS NOT NULL DO NOTHING
+        RETURNING id`,
+  ]);
+  return inserted.length;
+}
+
 export async function insertGameResult(userId: string, g: GameResultInput): Promise<void> {
   const sql = await getDb();
   await sql`INSERT INTO solitaire_games (user_id, draw_mode, won, moves, duration_seconds, score, tier, hints)

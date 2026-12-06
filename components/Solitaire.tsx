@@ -1,12 +1,25 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { loadDailyAction, recordDailyAction, recordGameAction, setDisplayNameAction } from "@/app/play/actions";
+import {
+  importBrowserGamesAction,
+  loadDailyAction,
+  recordDailyAction,
+  recordGameAction,
+  setDisplayNameAction,
+} from "@/app/play/actions";
 import { dailyStreak, formatDay, utcDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import { dealDaily, dealGame, findHint, findSolution } from "@/lib/dealer";
 import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
 import { getLocalDaily, recordLocalDaily } from "@/lib/localDaily";
-import { getLocalStats, recordLocalGame } from "@/lib/localStats";
+import {
+  getBrowserId,
+  getLocalStats,
+  getUnimportedResults,
+  markResultsHandled,
+  recordLocalGame,
+  type StoredResult,
+} from "@/lib/localStats";
 import type { EngineAction } from "@/lib/solver";
 import type { UserStats } from "@/lib/stats";
 import { DAILY_TIER, type HintResult } from "@/lib/workerTasks";
@@ -132,6 +145,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [replay, setReplay] = useState<ReplayState | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [hover, setHover] = useState<string | null>(null);
+  const [importOffer, setImportOffer] = useState<StoredResult[] | null>(null);
+  const [importState, setImportState] = useState<{ busy: boolean; message: string | null }>({ busy: false, message: null });
   const dealId = useRef(0);
   const ghostRef = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
@@ -199,6 +214,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
     if (!userId) {
       setStats(startStats);
       setDaily(getLocalDaily());
+    } else {
+      const pending = getUnimportedResults(userId);
+      if (pending.length > 0) setImportOffer(pending);
     }
     void loadDailyAction(d).then((info) => {
       setDaily(userId ? info : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? null });
@@ -284,6 +302,35 @@ export default function Solitaire({ userId, initialStats }: Props) {
     },
     [userId, displayName, fromServer],
   );
+
+  const declineImport = (forever: boolean) => {
+    if (forever && userId && importOffer) markResultsHandled(userId, importOffer);
+    setImportOffer(null);
+  };
+
+  const copyBrowserGames = async () => {
+    if (!userId || !importOffer || importState.busy) return;
+    const pending = importOffer;
+    setImportState({ busy: true, message: null });
+    const result = await importBrowserGamesAction({ browserId: getBrowserId(), results: pending });
+    if (!result.ok) {
+      setImportState({ busy: false, message: result.error });
+      return;
+    }
+    markResultsHandled(userId, pending);
+    setStats(result.stats);
+    setImportOffer(null);
+    const already = pending.length - result.imported;
+    setImportState({
+      busy: false,
+      message: `Copied ${plural(result.imported, "game")} into your account${already > 0 ? ` (${already} were already there)` : ""}. Your difficulty levels carry over.`,
+    });
+    // An untouched deal was dealt at the account's old level; re-deal it at the carried-over level.
+    if (game && slot === "classic" && game.moves === 0 && !dealing) {
+      const carried = result.stats.modes[String(game.drawMode) as "1" | "3"].nextTier;
+      if (carried !== clampTier(game.tier)) dealInto("classic", game.drawMode, carried, null);
+    }
+  };
 
   const saveDisplayName = async (name: string): Promise<string | null> => {
     const pending = userId ? [] : getLocalDaily().results.filter((r) => r.day === today);
@@ -791,6 +838,37 @@ export default function Solitaire({ userId, initialStats }: Props) {
             )}
           </div>
         )
+      )}
+
+      {importOffer && (
+        <div role="region" aria-label="Copy browser games" className="flex flex-wrap items-center gap-3 rounded-lg bg-sky-900/60 px-3 py-2 text-sm">
+          <span className="flex-1">
+            You have {plural(importOffer.length, "game")} saved in this browser from playing as a guest. Copy them and your
+            difficulty levels into your account?
+          </span>
+          <button onClick={copyBrowserGames} disabled={importState.busy} className={btnSolid}>
+            {importState.busy ? "Copying…" : "Copy to my account"}
+          </button>
+          <button onClick={() => declineImport(false)} disabled={importState.busy} className={btnGhost}>
+            Not now
+          </button>
+          <button
+            onClick={() => declineImport(true)}
+            disabled={importState.busy}
+            className="text-xs text-white/70 underline hover:text-white"
+          >
+            Don&apos;t ask again
+          </button>
+        </div>
+      )}
+
+      {importState.message && (
+        <p role="status" className="flex items-center gap-2 rounded-md bg-sky-900/60 px-3 py-2 text-sm">
+          <span className="flex-1">{importState.message}</span>
+          <button onClick={() => setImportState({ busy: false, message: null })} className="text-white/60 hover:text-white" aria-label="Dismiss">
+            ✕
+          </button>
+        </p>
       )}
 
       {notice && (
