@@ -1,4 +1,14 @@
-import type { DrawMode, GameState, Suit } from "./solitaire";
+import {
+  canPlaceOnFoundation,
+  draw,
+  move,
+  type Card,
+  type DrawMode,
+  type GameState,
+  type Source,
+  type Suit,
+  type Target,
+} from "./solitaire";
 
 /**
  * Depth-first Klondike solver used to prove a deal can be won before it is
@@ -261,4 +271,51 @@ export function solve(game: GameState, maxNodes = 40_000): SolveResult {
 
   const solved = dfs(fromGame(game));
   return { solved, nodes, moves: solved ? path : [] };
+}
+
+export type EngineAction = { kind: "draw" } | { kind: "move"; src: Source; target: Target };
+
+function foundationSlot(g: GameState, card: Card): number {
+  return g.foundations.findIndex((f) => canPlaceOnFoundation(card, f));
+}
+
+/**
+ * Converts a solver line into the clicks a player would make in the real
+ * game (including stock draws) and the position after each one. Every step is
+ * played through the game rules, so the last frame is a win when the line is valid.
+ */
+export function planActions(start: GameState, moves: SolverMove[]): { actions: EngineAction[]; frames: GameState[] } {
+  const actions: EngineAction[] = [];
+  const frames: GameState[] = [];
+  let g = start;
+  const step = (a: EngineAction): boolean => {
+    const next = a.kind === "draw" ? draw(g) : move(g, a.src, a.target);
+    if (!next) return false;
+    actions.push(a);
+    frames.push(next);
+    g = next;
+    return true;
+  };
+  for (const m of moves) {
+    if (m.type === "talon-foundation" || m.type === "talon-tableau") {
+      for (let guard = 0; g.waste.length !== m.position && guard < 200; guard++) {
+        if (!step({ kind: "draw" })) break;
+      }
+      if (g.waste.length !== m.position) break;
+      const card = g.waste[g.waste.length - 1];
+      const target: Target =
+        m.type === "talon-foundation" ? { type: "foundation", index: foundationSlot(g, card) } : { type: "tableau", index: m.to };
+      if (!step({ kind: "move", src: { type: "waste" }, target })) break;
+    } else if (m.type === "tableau-foundation") {
+      const pile = g.tableau[m.from];
+      const src: Source = { type: "tableau", index: m.from, cardIndex: pile.length - 1 };
+      if (!step({ kind: "move", src, target: { type: "foundation", index: foundationSlot(g, pile[pile.length - 1]) } })) break;
+    } else if (m.type === "tableau-tableau") {
+      if (!step({ kind: "move", src: { type: "tableau", index: m.from, cardIndex: m.cardIndex }, target: { type: "tableau", index: m.to } })) break;
+    } else {
+      const index = g.foundations.findIndex((f) => f.length > 0 && f[f.length - 1].suit === m.suit);
+      if (!step({ kind: "move", src: { type: "foundation", index }, target: { type: "tableau", index: m.to } })) break;
+    }
+  }
+  return { actions, frames };
 }

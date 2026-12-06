@@ -34,22 +34,30 @@ export function isRed(suit: Suit): boolean {
   return suit === "H" || suit === "D";
 }
 
-function shuffle<T>(items: T[]): T[] {
+/** Returns a float in [0, 1). */
+export type Rng = () => number;
+
+export const cryptoRng: Rng = () => {
+  const r = new Uint32Array(1);
+  crypto.getRandomValues(r);
+  return r[0] / 4294967296;
+};
+
+function shuffle<T>(items: T[], rng: Rng): T[] {
   const a = [...items];
-  const rand = new Uint32Array(a.length);
-  crypto.getRandomValues(rand);
   for (let i = a.length - 1; i > 0; i--) {
-    const j = rand[i] % (i + 1);
+    const j = Math.floor(rng() * (i + 1));
     [a[i], a[j]] = [a[j], a[i]];
   }
   return a;
 }
 
-export function newGame(drawMode: DrawMode): GameState {
+export function newGame(drawMode: DrawMode, rng: Rng = cryptoRng): GameState {
   const deck: Card[] = shuffle(
     SUITS.flatMap((suit) =>
       Array.from({ length: 13 }, (_, i) => ({ id: `${suit}${i + 1}`, suit, rank: i + 1, faceUp: false })),
     ),
+    rng,
   );
   const tableau: Card[][] = [];
   let k = 0;

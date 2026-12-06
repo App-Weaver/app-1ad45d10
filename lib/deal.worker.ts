@@ -1,7 +1,5 @@
-import { newGameForTier } from "./difficulty";
-import type { DrawMode } from "./solitaire";
+import { runTask, type WorkerRequest } from "./workerTasks";
 
-self.onmessage = (e: MessageEvent<{ id: number; drawMode: DrawMode; tier: number }>) => {
-  const { id, drawMode, tier } = e.data;
-  self.postMessage({ id, game: newGameForTier(drawMode, tier) });
+self.onmessage = (e: MessageEvent<{ id: number; req: WorkerRequest }>) => {
+  self.postMessage({ id: e.data.id, result: runTask(e.data.req) });
 };

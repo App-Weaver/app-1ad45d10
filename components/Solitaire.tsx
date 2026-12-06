@@ -1,14 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
-import { recordGameAction } from "@/app/play/actions";
-import { dealGame } from "@/lib/dealer";
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { loadDailyAction, recordDailyAction, recordGameAction } from "@/app/play/actions";
+import { dailyStreak, formatDay, utcDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
+import { dealDaily, dealGame, findHint, findSolution } from "@/lib/dealer";
 import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
+import { getLocalDaily, recordLocalDaily } from "@/lib/localDaily";
 import { getLocalStats, recordLocalGame } from "@/lib/localStats";
+import type { EngineAction } from "@/lib/solver";
 import type { UserStats } from "@/lib/stats";
+import { DAILY_TIER, type HintResult } from "@/lib/workerTasks";
 import {
-  RANK_LABEL,
-  SUIT_SYMBOL,
   autoCompleteStep,
   autoMoveAnywhere,
   autoMoveToFoundation,
@@ -16,7 +18,6 @@ import {
   draw,
   getMovableCards,
   isGameState,
-  isRed,
   isWon,
   move,
   sameSource,
@@ -26,19 +27,61 @@ import {
   type Source,
   type Target,
 } from "@/lib/solitaire";
+import { CardBack, CardFace, formatTime } from "./Cards";
+import DailyPanel from "./DailyPanel";
+import StatsPanel from "./StatsPanel";
 
 interface Props {
   userId: string | null;
   initialStats: UserStats | null;
 }
 
+type Slot = "classic" | "daily-1" | "daily-3";
+
 interface Saved {
   game: GameState;
   elapsed: number;
   recorded: boolean;
+  initial?: GameState | null;
+  hints?: number;
+  gaveUp?: boolean;
+  day?: string | null;
+}
+
+type HintState =
+  | { game: GameState; status: "checking" }
+  | { game: GameState; status: "ready"; result: HintResult; revealed: boolean };
+
+type ReplayState =
+  | { status: "loading" }
+  | { status: "failed" }
+  | { status: "ready"; frames: GameState[]; actions: EngineAction[]; index: number; playing: boolean };
+
+interface DragState {
+  src: Source;
+  cards: Card[];
+  x: number;
+  y: number;
+  valid: string[];
 }
 
 const MAX_HISTORY = 300;
+const REPLAY_STEP_MS = 450;
+const RADIUS = "calc(var(--cw) * 0.09)";
+const ALL_TARGETS: Target[] = [
+  ...[0, 1, 2, 3].map((index) => ({ type: "foundation" as const, index })),
+  ...[0, 1, 2, 3, 4, 5, 6].map((index) => ({ type: "tableau" as const, index })),
+];
+
+const targetId = (t: Target) => `${t.type}:${t.index}`;
+const dailyMode = (slot: Slot): DrawMode | null => (slot === "daily-1" ? 1 : slot === "daily-3" ? 3 : null);
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** Whether source `b` is part of the cards picked up from source `a`. */
+function covers(a: Source, b: Source): boolean {
+  if (a.type === "tableau" && b.type === "tableau") return a.index === b.index && b.cardIndex >= a.cardIndex;
+  return sameSource(a, b);
+}
 
 function withNextTier(stats: UserStats | null, mode: DrawMode, tier: number): UserStats | null {
   if (!stats) return stats;
@@ -60,100 +103,125 @@ function TierMeter({ tier }: { tier: number }) {
   );
 }
 
-function formatTime(total: number): string {
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${s.toString().padStart(2, "0")}`;
-}
-
-function CardFace({ card }: { card: Card }) {
-  const red = isRed(card.suit);
-  const label = `${RANK_LABEL[card.rank]}${SUIT_SYMBOL[card.suit]}`;
-  return (
-    <div
-      className={`card relative flex flex-col border border-slate-300 bg-white shadow-md ${red ? "text-red-600" : "text-slate-900"}`}
-      aria-label={label}
-    >
-      <div
-        className="absolute left-[6%] top-[2%] flex items-baseline gap-[2%] font-bold leading-none tracking-tight"
-        style={{ fontSize: "calc(var(--cw) * 0.36)" }}
-      >
-        <span>{RANK_LABEL[card.rank]}</span>
-        <span style={{ fontSize: "calc(var(--cw) * 0.24)" }}>{SUIT_SYMBOL[card.suit]}</span>
-      </div>
-      <div
-        className="absolute bottom-[2%] right-[6%] rotate-180 font-bold leading-none tracking-tight"
-        style={{ fontSize: "calc(var(--cw) * 0.36)" }}
-      >
-        {RANK_LABEL[card.rank]}
-      </div>
-      <div className="m-auto leading-none" style={{ fontSize: "calc(var(--cw) * 0.3)" }}>
-        {SUIT_SYMBOL[card.suit]}
-      </div>
-    </div>
-  );
-}
-
-function CardBack() {
-  return <div className="card card-back shadow-md" aria-label="Face-down card" />;
-}
+const btn = "rounded-md px-3 py-1.5 font-semibold disabled:opacity-40";
+const btnGhost = `${btn} bg-white/15 hover:bg-white/25`;
+const btnSolid = `${btn} bg-white text-emerald-800 hover:bg-white/90`;
 
 export default function Solitaire({ userId, initialStats }: Props) {
-  const storageKey = `solitaire:v1:${userId ?? "guest"}`;
+  const baseKey = `solitaire:v1:${userId ?? "guest"}`;
+  const [slot, setSlot] = useState<Slot>("classic");
+  const [today, setToday] = useState("");
   const [game, setGame] = useState<GameState | null>(null);
+  const [initial, setInitial] = useState<GameState | null>(null);
   const [history, setHistory] = useState<GameState[]>([]);
   const [elapsed, setElapsed] = useState(0);
   const [recorded, setRecorded] = useState(false);
+  const [gaveUp, setGaveUp] = useState(false);
+  const [hints, setHints] = useState(0);
+  const [day, setDay] = useState<string | null>(null);
   const [selected, setSelected] = useState<Source | null>(null);
   const [stats, setStats] = useState<UserStats | null>(initialStats);
+  const [daily, setDaily] = useState<DailyInfo | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
   const [tierChange, setTierChange] = useState<{ from: number; to: number } | null>(null);
+  const [lastDeal, setLastDeal] = useState<GameState | null>(null);
   const [dealing, setDealing] = useState(false);
+  const [hint, setHint] = useState<HintState | null>(null);
+  const [replay, setReplay] = useState<ReplayState | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [hover, setHover] = useState<string | null>(null);
   const dealId = useRef(0);
-  const dragSrc = useRef<Source | null>(null);
+  const ghostRef = useRef<HTMLDivElement>(null);
+  const suppressClick = useRef(false);
+
+  const keyFor = useCallback((s: Slot) => (s === "classic" ? baseKey : `${baseKey}:${s}`), [baseKey]);
+
+  const readSaved = useCallback(
+    (s: Slot, forDay: string): Saved | null => {
+      try {
+        const raw = window.localStorage.getItem(keyFor(s));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Saved;
+        if (!isGameState(parsed?.game)) return null;
+        if (s !== "classic" && parsed.day !== forDay) return null;
+        return parsed;
+      } catch {
+        return null;
+      }
+    },
+    [keyFor],
+  );
+
+  const showGame = useCallback((s: Slot, saved: Saved) => {
+    setSlot(s);
+    setGame({ ...saved.game, tier: clampTier(saved.game.tier) });
+    setInitial(saved.initial && isGameState(saved.initial) ? saved.initial : null);
+    setElapsed(saved.elapsed ?? 0);
+    setRecorded(saved.recorded ?? false);
+    setGaveUp(saved.gaveUp ?? false);
+    setHints(saved.hints ?? 0);
+    setDay(saved.day ?? null);
+    setHistory([]);
+    setSelected(null);
+    setAutoRunning(false);
+    setHint(null);
+    setReplay(null);
+    setNotice(null);
+    setDealing(false);
+  }, []);
+
+  const dealInto = useCallback(
+    (s: Slot, mode: DrawMode, tier: number, forDay: string | null) => {
+      setDealing(true);
+      setHint(null);
+      setReplay(null);
+      setSelected(null);
+      setAutoRunning(false);
+      const id = ++dealId.current;
+      void (forDay ? dealDaily(mode, forDay) : dealGame(mode, tier)).then((g) => {
+        if (id !== dealId.current) return;
+        showGame(s, { game: g, elapsed: 0, recorded: false, initial: g, hints: 0, gaveUp: false, day: forDay });
+      });
+    },
+    [showGame],
+  );
 
   useEffect(() => {
-    let restored: Saved | null = null;
-    try {
-      const raw = window.localStorage.getItem(storageKey);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Saved;
-        if (isGameState(parsed?.game)) restored = parsed;
-      }
-    } catch {
-      restored = null;
-    }
-    const initial = userId ? initialStats : getLocalStats();
+    const d = utcDay();
+    const startStats = userId ? initialStats : getLocalStats();
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (!userId) setStats(initial);
-    if (restored) {
-      setGame({ ...restored.game, tier: clampTier(restored.game.tier) });
-      setElapsed(restored.elapsed ?? 0);
-      setRecorded(restored.recorded ?? false);
-      return;
+    setToday(d);
+    if (userId) {
+      void loadDailyAction(d).then(setDaily);
+    } else {
+      setStats(startStats);
+      setDaily(getLocalDaily());
     }
-    const id = ++dealId.current;
-    void dealGame(1, initial?.modes["1"].nextTier ?? DEFAULT_TIER).then((g) => {
-      if (id !== dealId.current) return;
-      setGame(g);
-      setElapsed(0);
-      setRecorded(false);
-    });
-  }, [storageKey, userId, initialStats]);
+    const saved = readSaved("classic", d);
+    if (saved) showGame("classic", saved);
+    else dealInto("classic", 1, startStats?.modes["1"].nextTier ?? DEFAULT_TIER, null);
+  }, [userId, initialStats, readSaved, showGame, dealInto]);
 
   useEffect(() => {
     if (!game) return;
     try {
-      window.localStorage.setItem(storageKey, JSON.stringify({ game, elapsed, recorded } satisfies Saved));
+      const saved: Saved = { game, elapsed, recorded, initial, hints, gaveUp, day };
+      window.localStorage.setItem(keyFor(slot), JSON.stringify(saved));
     } catch {
       /* storage unavailable */
     }
-  }, [game, elapsed, recorded, storageKey]);
+  }, [game, elapsed, recorded, initial, hints, gaveUp, day, slot, keyFor]);
 
+  const isDaily = slot !== "classic";
   const won = game ? isWon(game) : false;
-  const running = !!game && game.moves > 0 && !won && !dealing;
+  const finished = won || recorded;
+  const dailyDone =
+    isDaily && daily && game ? (daily.results.find((r) => r.day === day && r.drawMode === game.drawMode) ?? null) : null;
+  const playedElsewhere = isDaily && !!dailyDone && !recorded;
+  const locked = !game || dealing || autoRunning || finished || !!replay || playedElsewhere;
+  const running = !!game && game.moves > 0 && !finished && !dealing && !replay && !playedElsewhere;
 
   useEffect(() => {
     if (!running) return;
@@ -163,8 +231,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
     return () => window.clearInterval(id);
   }, [running]);
 
-  const record = useCallback(
-    async (g: GameState, didWin: boolean, seconds: number) => {
+  const recordClassic = useCallback(
+    async (g: GameState, didWin: boolean, seconds: number, usedHints: number) => {
       const input = {
         drawMode: g.drawMode,
         won: didWin,
@@ -172,6 +240,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
         durationSeconds: seconds,
         score: g.score,
         tier: clampTier(g.tier),
+        hints: usedHints,
       };
       if (!userId) {
         setStats(recordLocalGame(input));
@@ -185,14 +254,69 @@ export default function Solitaire({ userId, initialStats }: Props) {
     [userId],
   );
 
+  const recordDaily = useCallback(
+    async (r: DailyResult) => {
+      if (!userId) {
+        setDaily(recordLocalDaily(r));
+        return;
+      }
+      setDaily((d) =>
+        d && !d.results.some((x) => x.day === r.day && x.drawMode === r.drawMode) ? { ...d, results: [...d.results, r] } : d,
+      );
+      const result = await recordDailyAction(r);
+      if (result.ok) setDaily(result.daily);
+      else setNotice(result.error);
+    },
+    [userId],
+  );
+
+  const recordResult = useCallback(
+    (g: GameState, didWin: boolean) => {
+      if (slot === "classic") {
+        void recordClassic(g, didWin, elapsed, hints);
+      } else if (day) {
+        void recordDaily({
+          day,
+          drawMode: g.drawMode,
+          won: didWin,
+          moves: g.moves,
+          durationSeconds: elapsed,
+          score: g.score,
+          hints,
+        });
+      }
+    },
+    [slot, day, elapsed, hints, recordClassic, recordDaily],
+  );
+
   useEffect(() => {
     if (game && won && !recorded) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setRecorded(true);
       setAutoRunning(false);
-      void record(game, true, elapsed);
+      recordResult(game, true);
     }
-  }, [game, won, recorded, elapsed, record]);
+  }, [game, won, recorded, recordResult]);
+
+  useEffect(() => {
+    if (!autoRunning || !game) return;
+    const id = window.setTimeout(() => {
+      const next = autoCompleteStep(game);
+      if (next) setGame(next);
+      else setAutoRunning(false);
+    }, 90);
+    return () => window.clearTimeout(id);
+  }, [autoRunning, game]);
+
+  useEffect(() => {
+    if (replay?.status !== "ready" || !replay.playing) return;
+    const id = window.setTimeout(() => {
+      setReplay((r) =>
+        r?.status !== "ready" ? r : r.index >= r.frames.length - 1 ? { ...r, playing: false } : { ...r, index: r.index + 1 },
+      );
+    }, REPLAY_STEP_MS);
+    return () => window.clearTimeout(id);
+  }, [replay]);
 
   const apply = useCallback(
     (next: GameState | null) => {
@@ -207,73 +331,146 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const startNew = useCallback(
     (mode: DrawMode) => {
-      const abandoning = !!game && game.moves > 0 && !recorded && !isWon(game);
+      if (!game) return;
+      const abandoning = game.moves > 0 && !recorded && !won;
       if (abandoning) {
         setRecorded(true);
-        void record(game, false, elapsed);
+        recordResult(game, false);
       }
+      const lost = abandoning || gaveUp;
+      setLastDeal(lost ? initial : null);
       let tier = stats?.modes[String(mode) as "1" | "3"].nextTier ?? DEFAULT_TIER;
-      if (game && game.drawMode === mode) {
+      if (game.drawMode === mode) {
         const current = clampTier(game.tier);
-        tier = isWon(game) ? nextTier(current, true) : abandoning ? nextTier(current, false) : current;
+        tier = won ? nextTier(current, true) : lost ? nextTier(current, false) : current;
         setTierChange(tier !== current ? { from: current, to: tier } : null);
       } else {
         setTierChange(null);
       }
-      setSelected(null);
-      setAutoRunning(false);
-      setDealing(true);
-      const id = ++dealId.current;
-      void dealGame(mode, tier).then((g) => {
-        if (id !== dealId.current) return;
-        setGame(g);
-        setHistory([]);
-        setElapsed(0);
-        setRecorded(false);
-        setNotice(null);
-        setDealing(false);
-      });
+      dealInto("classic", mode, tier, null);
     },
-    [game, recorded, elapsed, record, stats],
+    [game, recorded, won, gaveUp, initial, stats, recordResult, dealInto],
   );
 
+  const openSlot = (s: Slot, classicMode: DrawMode = 1) => {
+    if (!today || dealing) return;
+    setTierChange(null);
+    setLastDeal(null);
+    const saved = readSaved(s, today);
+    if (saved) {
+      dealId.current++;
+      showGame(s, saved);
+      return;
+    }
+    const dm = dailyMode(s);
+    if (dm) dealInto(s, dm, DAILY_TIER, today);
+    else dealInto(s, classicMode, stats?.modes[String(classicMode) as "1" | "3"].nextTier ?? DEFAULT_TIER, null);
+  };
+
+  if (!game) {
+    return <div className="flex flex-1 items-center justify-center text-white/80">Shuffling a winnable deal…</div>;
+  }
+
+  const replayReady = replay?.status === "ready" ? replay : null;
+  const view = replayReady ? replayReady.frames[replayReady.index] : game;
+  const activeHint = hint && hint.game === game ? hint : null;
+  const highlight: EngineAction | null = replayReady
+    ? (replayReady.actions[replayReady.index] ?? null)
+    : activeHint?.status === "ready" && activeHint.revealed
+      ? activeHint.result.action
+      : null;
+
   const changeMode = (mode: DrawMode) => {
-    if (!game || dealing || mode === game.drawMode) return;
-    if (game.moves > 0 && !won && !window.confirm("Switching modes starts a new game. The current game counts as a loss and your next Draw " + game.drawMode + " deal will be easier. Continue?")) {
+    if (dealing || mode === game.drawMode) return;
+    if (isDaily) {
+      openSlot(mode === 1 ? "daily-1" : "daily-3");
+      return;
+    }
+    if (
+      game.moves > 0 &&
+      !finished &&
+      !window.confirm(
+        `Switching modes starts a new game. The current game counts as a loss and your next Draw ${game.drawMode} deal will be easier. Continue?`,
+      )
+    ) {
       return;
     }
     startNew(mode);
   };
 
   const onNewGame = () => {
-    if (!game || dealing) return;
-    if (game.moves > 0 && !won && !window.confirm("Start a new game? The current game counts as a loss and the next deal will be easier.")) return;
+    if (dealing || isDaily) return;
+    if (game.moves > 0 && !finished && !window.confirm("Start a new game? The current game counts as a loss and the next deal will be easier.")) {
+      return;
+    }
     startNew(game.drawMode);
   };
 
-  const undo = () => {
-    if (won || dealing || history.length === 0) return;
-    setGame(history[history.length - 1]);
-    setHistory((h) => h.slice(0, -1));
+  const giveUp = () => {
+    if (locked) return;
+    const message = isDaily
+      ? "Give up today's challenge? It counts as a loss and can't be replayed today."
+      : "Give up this game? It counts as a loss and the next deal will be easier.";
+    if (!window.confirm(message)) return;
+    setRecorded(true);
+    setGaveUp(true);
+    setSelected(null);
+    setHint(null);
+    recordResult(game, false);
+  };
+
+  const undo = (steps = 1) => {
+    if (locked || history.length === 0) return;
+    const n = Math.min(steps, history.length);
+    setGame(history[history.length - n]);
+    setHistory((h) => h.slice(0, -n));
     setSelected(null);
   };
 
-  useEffect(() => {
-    if (!autoRunning || !game) return;
-    const id = window.setTimeout(() => {
-      const next = autoCompleteStep(game);
-      if (next) setGame(next);
-      else setAutoRunning(false);
-    }, 90);
-    return () => window.clearTimeout(id);
-  }, [autoRunning, game]);
+  const askHint = () => {
+    if (locked) return;
+    const g = game;
+    setSelected(null);
+    setHint({ game: g, status: "checking" });
+    void findHint(g, history).then((result) =>
+      setHint((h) => (h && h.game === g ? { game: g, status: "ready", result, revealed: false } : h)),
+    );
+  };
 
-  if (!game) {
-    return <div className="flex flex-1 items-center justify-center text-white/80">Shuffling a winnable deal…</div>;
-  }
+  const revealHint = () => {
+    if (activeHint?.status !== "ready" || activeHint.revealed) return;
+    setHints((n) => n + 1);
+    setHint({ ...activeHint, revealed: true });
+  };
 
-  const targetOf = (src: Source): Target | null =>
-    src.type === "waste" ? null : { type: src.type, index: src.index };
+  const watchSolution = (deal: GameState) => {
+    setSelected(null);
+    setHint(null);
+    setReplay({ status: "loading" });
+    void findSolution(deal).then((solution) =>
+      setReplay((r) =>
+        r?.status !== "loading"
+          ? r
+          : solution
+            ? { status: "ready", frames: [deal, ...solution.frames], actions: solution.actions, index: 0, playing: true }
+            : { status: "failed" },
+      ),
+    );
+  };
+
+  const stepReplay = (delta: number) =>
+    setReplay((r) =>
+      r?.status === "ready" ? { ...r, playing: false, index: Math.max(0, Math.min(r.frames.length - 1, r.index + delta)) } : r,
+    );
+
+  const togglePlay = () =>
+    setReplay((r) =>
+      r?.status === "ready"
+        ? { ...r, playing: !r.playing, index: !r.playing && r.index >= r.frames.length - 1 ? 0 : r.index }
+        : r,
+    );
+
+  const targetOf = (src: Source): Target | null => (src.type === "waste" ? null : { type: src.type, index: src.index });
 
   const tryMoveTo = (target: Target) => {
     if (!selected) return false;
@@ -281,7 +478,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   };
 
   const onSourceClick = (src: Source) => {
-    if (autoRunning || won || dealing) return;
+    if (locked || suppressClick.current) return;
     if (selected) {
       if (sameSource(selected, src)) {
         setSelected(null);
@@ -294,77 +491,166 @@ export default function Solitaire({ userId, initialStats }: Props) {
   };
 
   const onEmptyClick = (target: Target) => {
-    if (autoRunning || won || dealing) return;
+    if (locked || suppressClick.current) return;
     if (selected) tryMoveTo(target);
   };
 
   const onDoubleClick = (src: Source) => {
-    if (autoRunning || won || dealing) return;
+    if (locked) return;
     if (!apply(autoMoveToFoundation(game, src))) apply(autoMoveAnywhere(game, src));
   };
 
   const onStockClick = () => {
-    if (autoRunning || won || dealing) return;
+    if (locked) return;
     apply(draw(game));
   };
 
-  const onDragStart = (src: Source) => (e: DragEvent) => {
-    if (autoRunning || won || dealing || !getMovableCards(game, src)) {
-      e.preventDefault();
-      return;
+  // Pointer-event dragging works for mouse, pen and touch alike.
+  const onPointerDown = (src: Source) => (e: ReactPointerEvent<HTMLElement>) => {
+    if (locked || (e.pointerType === "mouse" && e.button !== 0)) return;
+    const cards = getMovableCards(game, src);
+    if (!cards) return;
+    const g = game;
+    const doApply = apply;
+    const pointerId = e.pointerId;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    let active = false;
+    const findTarget = (x: number, y: number) =>
+      (document.elementFromPoint(x, y)?.closest("[data-drop]") as HTMLElement | null)?.dataset.drop ?? null;
+
+    const onMove = (ev: PointerEvent) => {
+      if (ev.pointerId !== pointerId) return;
+      if (!active) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
+        active = true;
+        setSelected(null);
+        setDrag({
+          src,
+          cards,
+          x: rect.left,
+          y: rect.top,
+          valid: ALL_TARGETS.filter((t) => move(g, src, t)).map(targetId),
+        });
+      }
+      ev.preventDefault();
+      if (ghostRef.current) {
+        ghostRef.current.style.transform = `translate(${ev.clientX - startX}px, ${ev.clientY - startY}px)`;
+      }
+      setHover(findTarget(ev.clientX, ev.clientY));
+    };
+    const finish = (ev: PointerEvent, drop: boolean) => {
+      if (ev.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      if (!active) return;
+      suppressClick.current = true;
+      window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 0);
+      const id = drop ? findTarget(ev.clientX, ev.clientY) : null;
+      setDrag(null);
+      setHover(null);
+      if (id) {
+        const [type, index] = id.split(":");
+        doApply(move(g, src, { type: type as Target["type"], index: Number(index) }));
+      }
+    };
+    const onUp = (ev: PointerEvent) => finish(ev, true);
+    const onCancel = (ev: PointerEvent) => finish(ev, false);
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+  };
+
+  const dropRing = (t: Target) => {
+    const id = targetId(t);
+    if (drag?.valid.includes(id)) return hover === id ? "ring-4 ring-amber-300" : "ring-2 ring-sky-300";
+    if (highlight?.kind === "move" && highlight.target.type === t.type && highlight.target.index === t.index) {
+      return "ring-4 ring-fuchsia-400 animate-pulse";
     }
-    dragSrc.current = src;
-    setSelected(src);
-    e.dataTransfer.effectAllowed = "move";
-    e.dataTransfer.setData("text/plain", "card");
+    return "";
   };
 
-  const dropProps = (target: Target) => ({
-    onDragOver: (e: DragEvent) => {
-      if (dragSrc.current) e.preventDefault();
-    },
-    onDrop: (e: DragEvent) => {
-      e.preventDefault();
-      const src = dragSrc.current;
-      dragSrc.current = null;
-      if (src) apply(move(game, src, target));
-    },
-  });
-
-  const onDragEnd = () => {
-    dragSrc.current = null;
+  const cardRing = (src: Source) => {
+    if (selected && covers(selected, src)) return "ring-4 ring-amber-300";
+    if (highlight?.kind === "move" && covers(highlight.src, src)) return "ring-4 ring-fuchsia-400";
+    return "";
   };
 
-  const isSelected = (src: Source) => {
-    if (!selected) return false;
-    if (selected.type === "tableau" && src.type === "tableau") {
-      return selected.index === src.index && src.cardIndex >= selected.cardIndex;
-    }
-    return sameSource(selected, src);
-  };
+  const dragged = (src: Source) => (drag && covers(drag.src, src) ? "opacity-30" : "");
 
-  const wasteShown = game.drawMode === 3 ? game.waste.slice(-3) : game.waste.slice(-1);
-  const wasteStart = game.waste.length - wasteShown.length;
-  const modeStats = stats?.modes[String(game.drawMode) as "1" | "3"];
+  const wasteShown = view.drawMode === 3 ? view.waste.slice(-3) : view.waste.slice(-1);
   const tier = clampTier(game.tier);
   const tierAfterWin = nextTier(tier, true);
+  const streak = daily && today ? dailyStreak(daily.results, today) : 0;
+  const showOverlays = !replay;
+
+  let hintText: string | null = null;
+  if (activeHint?.status === "ready") {
+    const { result, revealed } = activeHint;
+    if (!revealed) {
+      hintText = result.winnable
+        ? "Good news: you can still win from here without using Undo."
+        : "The solver couldn't find a win from here without using Undo.";
+    } else if (result.winnable) {
+      const a = result.action;
+      hintText =
+        !a || a.kind === "draw"
+          ? "Hint: draw from the stock (highlighted)."
+          : `Hint: move the highlighted card${a.src.type === "tableau" && game.tableau[a.src.index].length - a.src.cardIndex > 1 ? "s" : ""} onto the highlighted pile.`;
+    } else if (result.undoSteps !== null) {
+      hintText = `Undo ${plural(result.undoSteps, "move")} to get back to a position that can be won.`;
+    } else {
+      hintText =
+        history.length === 0
+          ? "There's no undo history to go back through (it resets when you reload or switch games)."
+          : "No earlier position in your undo history could be shown to be winnable.";
+    }
+  }
 
   return (
     <main className="board mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-4 px-2 py-4 sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div role="radiogroup" aria-label="Draw mode" className="flex rounded-lg bg-black/30 p-1 text-sm font-semibold">
-          {([1, 3] as DrawMode[]).map((m) => (
-            <button
-              key={m}
-              role="radio"
-              aria-checked={game.drawMode === m}
-              onClick={() => changeMode(m)}
-              disabled={dealing}
-              className={`rounded-md px-3 py-1.5 transition ${game.drawMode === m ? "bg-white text-emerald-800 shadow" : "text-white/80 hover:text-white"}`}
-            >
-              Draw {m}
-            </button>
-          ))}
+        <div className="flex flex-wrap gap-2">
+          <div role="tablist" aria-label="Game type" className="flex rounded-lg bg-black/30 p-1 text-sm font-semibold">
+            {(
+              [
+                ["classic", "Classic"],
+                [game.drawMode === 3 ? "daily-3" : "daily-1", "Daily"],
+              ] as [Slot, string][]
+            ).map(([s, label]) => {
+              const active = s === "classic" ? !isDaily : isDaily;
+              return (
+                <button
+                  key={label}
+                  role="tab"
+                  aria-selected={active}
+                  disabled={dealing}
+                  onClick={() => !active && openSlot(s, game.drawMode)}
+                  className={`rounded-md px-3 py-1.5 transition ${active ? "bg-amber-300 text-slate-900 shadow" : "text-white/80 hover:text-white"}`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          <div role="radiogroup" aria-label="Draw mode" className="flex rounded-lg bg-black/30 p-1 text-sm font-semibold">
+            {([1, 3] as DrawMode[]).map((m) => (
+              <button
+                key={m}
+                role="radio"
+                aria-checked={game.drawMode === m}
+                onClick={() => changeMode(m)}
+                disabled={dealing}
+                className={`rounded-md px-3 py-1.5 transition ${game.drawMode === m ? "bg-white text-emerald-800 shadow" : "text-white/80 hover:text-white"}`}
+              >
+                Draw {m}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex items-center gap-4 text-sm tabular-nums">
           <span>
@@ -376,40 +662,112 @@ export default function Solitaire({ userId, initialStats }: Props) {
           <span>
             <span className="text-white/60">Time</span> <strong>{formatTime(elapsed)}</strong>
           </span>
-        </div>
-        <div className="flex gap-2 text-sm font-semibold">
-          {canAutoComplete(game) && !autoRunning && (
-            <button onClick={() => setAutoRunning(true)} className="rounded-md bg-amber-400 px-3 py-1.5 text-slate-900 hover:bg-amber-300">
-              Auto-complete
-            </button>
-          )}
-          <button
-            onClick={undo}
-            disabled={history.length === 0 || won || autoRunning || dealing}
-            className="rounded-md bg-white/15 px-3 py-1.5 hover:bg-white/25 disabled:opacity-40"
-          >
-            Undo
-          </button>
-          <button
-            onClick={onNewGame}
-            disabled={dealing}
-            className="rounded-md bg-white px-3 py-1.5 text-emerald-800 hover:bg-white/90 disabled:opacity-60"
-          >
-            New game
-          </button>
+          <span>
+            <span className="text-white/60">Hints</span> <strong>{hints}</strong>
+          </span>
         </div>
       </div>
 
-      <div className="-mt-2 flex flex-wrap items-center justify-between gap-2">
-        <TierMeter tier={tier} />
-        {tierChange && game.moves === 0 && (
-          <p role="status" className="text-sm text-amber-200">
-            {tierChange.to > tierChange.from
-              ? `Nice win! Difficulty up to ${tierName(tierChange.to)}.`
-              : `Difficulty eased to ${tierName(tierChange.to)}.`}
+      <div className="-mt-1 flex flex-wrap items-center justify-between gap-2">
+        {isDaily ? (
+          <p className="text-sm">
+            <span className="text-white/60">Daily challenge</span> <strong>{day ? formatDay(day) : ""}</strong>
           </p>
+        ) : (
+          <TierMeter tier={tier} />
         )}
+        <div className="flex flex-wrap gap-2 text-sm">
+          {canAutoComplete(game) && !autoRunning && !locked && (
+            <button onClick={() => setAutoRunning(true)} className={`${btn} bg-amber-400 text-slate-900 hover:bg-amber-300`}>
+              Auto-complete
+            </button>
+          )}
+          <button onClick={askHint} disabled={locked || activeHint !== null} className={btnGhost}>
+            Hint
+          </button>
+          <button onClick={() => undo()} disabled={locked || history.length === 0} className={btnGhost}>
+            Undo
+          </button>
+          <button onClick={giveUp} disabled={locked} className={btnGhost}>
+            Give up
+          </button>
+          {!isDaily && (
+            <button onClick={onNewGame} disabled={dealing || !!replay} className={btnSolid}>
+              New game
+            </button>
+          )}
+        </div>
       </div>
+
+      {replay ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-black/40 px-3 py-2 text-sm" role="region" aria-label="Solution replay">
+          <strong className="mr-1">Solution replay</strong>
+          {replay.status === "loading" && <span className="text-white/70">Solving the deal…</span>}
+          {replay.status === "failed" && <span className="text-white/70">Couldn&apos;t find the solution for this deal.</span>}
+          {replayReady && (
+            <>
+              <button onClick={() => stepReplay(-Infinity)} disabled={replayReady.index === 0} className={btnGhost}>
+                Restart
+              </button>
+              <button onClick={() => stepReplay(-1)} disabled={replayReady.index === 0} className={btnGhost} aria-label="Previous step">
+                ◀ Back
+              </button>
+              <button onClick={togglePlay} className={btnSolid}>
+                {replayReady.playing ? "Pause" : "Play"}
+              </button>
+              <button
+                onClick={() => stepReplay(1)}
+                disabled={replayReady.index >= replayReady.frames.length - 1}
+                className={btnGhost}
+                aria-label="Next step"
+              >
+                Next ▶
+              </button>
+              <span className="tabular-nums text-white/70">
+                Step {replayReady.index} of {replayReady.frames.length - 1}
+              </span>
+            </>
+          )}
+          <button onClick={() => setReplay(null)} className={`${btnGhost} ml-auto`}>
+            Close
+          </button>
+        </div>
+      ) : activeHint ? (
+        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg bg-black/30 px-3 py-2 text-sm">
+          <span>{activeHint.status === "checking" ? "Checking whether this position can still be won…" : hintText}</span>
+          {activeHint.status === "ready" && !activeHint.revealed && (
+            <button onClick={revealHint} className={btnSolid}>
+              See hint?
+            </button>
+          )}
+          {activeHint.status === "ready" && activeHint.revealed && activeHint.result.undoSteps !== null && (
+            <button onClick={() => undo(activeHint.result.undoSteps ?? 1)} className={btnSolid}>
+              Undo {plural(activeHint.result.undoSteps, "move")}
+            </button>
+          )}
+          <button onClick={() => setHint(null)} className="ml-auto text-white/60 hover:text-white" aria-label="Dismiss hint">
+            ✕
+          </button>
+        </div>
+      ) : (
+        (tierChange || lastDeal) &&
+        game.moves === 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            {tierChange && (
+              <p role="status" className="text-amber-200">
+                {tierChange.to > tierChange.from
+                  ? `Nice win! Difficulty up to ${tierName(tierChange.to)}.`
+                  : `Difficulty eased to ${tierName(tierChange.to)}.`}
+              </p>
+            )}
+            {lastDeal && (
+              <button onClick={() => watchSolution(lastDeal)} className="font-semibold text-white underline">
+                Watch the solution to your last deal
+              </button>
+            )}
+          </div>
+        )
+      )}
 
       {notice && (
         <p role="status" className="rounded-md bg-red-600/80 px-3 py-2 text-sm">
@@ -419,26 +777,24 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
       <div className="relative">
         <div className="grid justify-between" style={{ gridTemplateColumns: "repeat(7, var(--cw))" }}>
-          {game.foundations.map((pile, index) => {
+          {view.foundations.map((pile, index) => {
             const target: Target = { type: "foundation", index };
             const src: Source = { type: "foundation", index };
             const top = pile[pile.length - 1];
             return (
-              <div key={index} className="relative" {...dropProps(target)}>
+              <div key={index} className="relative" data-drop={targetId(target)}>
                 {top ? (
                   <div
-                    className={`cursor-pointer ${isSelected(src) ? "rounded-[inherit] ring-4 ring-amber-300" : ""}`}
-                    style={{ borderRadius: "calc(var(--cw) * 0.09)" }}
-                    draggable
-                    onDragStart={onDragStart(src)}
-                    onDragEnd={onDragEnd}
+                    className={`cursor-pointer ${cardRing(src)} ${dropRing(target)} ${dragged(src)}`}
+                    style={{ borderRadius: RADIUS, touchAction: "none" }}
+                    onPointerDown={onPointerDown(src)}
                     onClick={() => onSourceClick(src)}
                   >
                     <CardFace card={top} />
                   </div>
                 ) : (
                   <div
-                    className="slot flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30"
+                    className={`slot flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30 ${dropRing(target)}`}
                     onClick={() => onEmptyClick(target)}
                   >
                     A
@@ -456,14 +812,11 @@ export default function Solitaire({ userId, initialStats }: Props) {
               return (
                 <div
                   key={card.id}
-                  className={`absolute top-0 ${isTop ? "cursor-pointer" : "pointer-events-none"} ${isTop && isSelected(src) ? "rounded-[inherit] ring-4 ring-amber-300" : ""}`}
-                  style={{ left: `calc(var(--cw) * ${i * 0.42})`, borderRadius: "calc(var(--cw) * 0.09)" }}
-                  draggable={isTop}
-                  onDragStart={isTop ? onDragStart(src) : undefined}
-                  onDragEnd={onDragEnd}
+                  className={`absolute top-0 ${isTop ? `cursor-pointer ${cardRing(src)} ${dragged(src)}` : "pointer-events-none"}`}
+                  style={{ left: `calc(var(--cw) * ${i * 0.42})`, borderRadius: RADIUS, touchAction: isTop ? "none" : undefined }}
+                  onPointerDown={isTop ? onPointerDown(src) : undefined}
                   onClick={isTop ? () => onSourceClick(src) : undefined}
                   onDoubleClick={isTop ? () => onDoubleClick(src) : undefined}
-                  data-index={wasteStart + i}
                 >
                   <CardFace card={card} />
                 </div>
@@ -475,24 +828,27 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
           <button
             onClick={onStockClick}
-            aria-label={game.stock.length ? `Stock, ${game.stock.length} cards` : "Recycle waste"}
+            aria-label={view.stock.length ? `Stock, ${view.stock.length} cards` : "Recycle waste"}
             className="relative"
           >
-            {game.stock.length > 0 ? (
-              <>
+            <div
+              className={highlight?.kind === "draw" ? "animate-pulse ring-4 ring-fuchsia-400" : ""}
+              style={{ borderRadius: RADIUS }}
+            >
+              {view.stock.length > 0 ? (
                 <CardBack />
-                <span className="absolute -bottom-5 left-0 right-0 text-center text-xs text-white/70">{game.stock.length}</span>
-              </>
-            ) : (
-              <div className="slot flex items-center justify-center text-3xl text-white/50">
-                {game.waste.length > 0 ? "↻" : ""}
-              </div>
+              ) : (
+                <div className="slot flex items-center justify-center text-3xl text-white/50">{view.waste.length > 0 ? "↻" : ""}</div>
+              )}
+            </div>
+            {view.stock.length > 0 && (
+              <span className="absolute -bottom-5 left-0 right-0 text-center text-xs text-white/70">{view.stock.length}</span>
             )}
           </button>
         </div>
 
         <div className="mt-8 grid justify-between" style={{ gridTemplateColumns: "repeat(7, var(--cw))" }}>
-          {game.tableau.map((pile, index) => {
+          {view.tableau.map((pile, index) => {
             const target: Target = { type: "tableau", index };
             let offset = "0px";
             const positions = pile.map((card, i) => {
@@ -504,26 +860,28 @@ export default function Solitaire({ userId, initialStats }: Props) {
               <div
                 key={index}
                 className="relative"
+                data-drop={targetId(target)}
                 style={{ minHeight: `calc(${offset} + var(--ch) * 1.2)` }}
-                {...dropProps(target)}
               >
                 {pile.length === 0 && (
-                  <div className="slot flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30" onClick={() => onEmptyClick(target)}>
+                  <div
+                    className={`slot flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30 ${dropRing(target)}`}
+                    onClick={() => onEmptyClick(target)}
+                  >
                     K
                   </div>
                 )}
                 {positions.map(({ card, top, i }) => {
                   const src: Source = { type: "tableau", index, cardIndex: i };
+                  const last = i === pile.length - 1;
                   return (
                     <div
                       key={card.id}
-                      className={`absolute left-0 ${card.faceUp ? "cursor-pointer" : ""} ${isSelected(src) ? "ring-4 ring-amber-300" : ""}`}
-                      style={{ top, borderRadius: "calc(var(--cw) * 0.09)" }}
-                      draggable={card.faceUp}
-                      onDragStart={card.faceUp ? onDragStart(src) : undefined}
-                      onDragEnd={onDragEnd}
+                      className={`absolute left-0 ${card.faceUp ? "cursor-pointer" : ""} ${cardRing(src)} ${last ? dropRing(target) : ""} ${dragged(src)}`}
+                      style={{ top, borderRadius: RADIUS, touchAction: card.faceUp ? "none" : undefined }}
+                      onPointerDown={card.faceUp ? onPointerDown(src) : undefined}
                       onClick={card.faceUp ? () => onSourceClick(src) : undefined}
-                      onDoubleClick={card.faceUp && i === pile.length - 1 ? () => onDoubleClick(src) : undefined}
+                      onDoubleClick={card.faceUp && last ? () => onDoubleClick(src) : undefined}
                     >
                       {card.faceUp ? <CardFace card={card} /> : <CardBack />}
                     </div>
@@ -534,101 +892,92 @@ export default function Solitaire({ userId, initialStats }: Props) {
           })}
         </div>
 
-        {dealing && (
+        {showOverlays && dealing && (
           <div role="status" className="absolute inset-0 flex items-start justify-center rounded-xl bg-emerald-950/60 pt-24">
             <p className="rounded-lg bg-black/50 px-5 py-3 font-semibold">Shuffling a winnable deal…</p>
           </div>
         )}
 
-        {won && !dealing && (
+        {showOverlays && !dealing && (won || gaveUp || playedElsewhere) && (
           <div className="absolute inset-0 flex items-start justify-center pt-24">
-            <div className="rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
-              <h2 className="text-3xl font-extrabold text-emerald-700">You won!</h2>
-              <p className="mt-2 text-slate-600">
-                Draw {game.drawMode} · {tierName(tier)} · {game.moves} moves · {formatTime(elapsed)} · {game.score} points
-              </p>
-              <p className="mt-1 text-sm font-semibold text-emerald-800">
-                {tierAfterWin > tier
-                  ? `Next game: ${tierName(tierAfterWin)} (harder)`
-                  : `You're at the top difficulty: ${tierName(tier)}`}
-              </p>
-              <button
-                onClick={() => startNew(game.drawMode)}
-                className="mt-4 rounded-lg bg-emerald-700 px-6 py-2.5 font-semibold text-white hover:bg-emerald-800"
-              >
-                Play again
-              </button>
+            <div className="max-w-sm rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
+              {won ? (
+                <>
+                  <h2 className="text-3xl font-extrabold text-emerald-700">{isDaily ? "Daily complete!" : "You won!"}</h2>
+                  <p className="mt-2 text-slate-600">
+                    Draw {game.drawMode} · {isDaily ? "Daily" : tierName(tier)} · {game.moves} moves · {formatTime(elapsed)}
+                    {hints ? ` · ${plural(hints, "hint")}` : ""}
+                  </p>
+                  <p className="mt-1 text-sm font-semibold text-emerald-800">
+                    {isDaily
+                      ? `Daily streak: ${plural(streak, "day")}`
+                      : tierAfterWin > tier
+                        ? `Next game: ${tierName(tierAfterWin)} (harder)`
+                        : `You're at the top difficulty: ${tierName(tier)}`}
+                  </p>
+                </>
+              ) : playedElsewhere && dailyDone ? (
+                <>
+                  <h2 className="text-2xl font-extrabold text-emerald-700">Already played today</h2>
+                  <p className="mt-2 text-slate-600">
+                    Draw {game.drawMode} daily:{" "}
+                    {dailyDone.won ? `won in ${formatTime(dailyDone.durationSeconds)}, ${dailyDone.moves} moves` : "gave up"}.
+                    Come back tomorrow for a new deal.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h2 className="text-2xl font-extrabold text-slate-800">Game over</h2>
+                  <p className="mt-2 text-slate-600">
+                    Every deal here can be won. Watch the solution to see how this one could have been won.
+                  </p>
+                </>
+              )}
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {!won && initial && (
+                  <button
+                    onClick={() => watchSolution(initial)}
+                    className="rounded-lg bg-slate-800 px-5 py-2.5 font-semibold text-white hover:bg-slate-900"
+                  >
+                    Watch solution
+                  </button>
+                )}
+                {!isDaily && (
+                  <button
+                    onClick={() => startNew(game.drawMode)}
+                    className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800"
+                  >
+                    {won ? "Play again" : "New game"}
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      <section className="mt-auto rounded-xl bg-black/25 p-4 text-sm">
-        <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="font-semibold">Your stats</h2>
-          <span className="text-xs text-white/60">
-            {userId ? "Saved to your account" : "Saved in this browser"}
-          </span>
-        </div>
-        {stats ? (
-          <div className="grid gap-4 sm:grid-cols-2">
-            <table className="w-full text-left tabular-nums">
-              <thead className="text-white/60">
-                <tr>
-                  <th className="font-medium">Mode</th>
-                  <th className="font-medium">Played</th>
-                  <th className="font-medium">Won</th>
-                  <th className="font-medium">Win %</th>
-                  <th className="font-medium">Best time</th>
-                  <th className="font-medium">Best score</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(["1", "3"] as const).map((k) => {
-                  const s = stats.modes[k];
-                  return (
-                    <tr key={k} className={modeStats?.drawMode === s.drawMode ? "font-semibold" : "text-white/80"}>
-                      <td>Draw {k}</td>
-                      <td>{s.played}</td>
-                      <td>{s.wins}</td>
-                      <td>{s.played ? Math.round((s.wins / s.played) * 100) : 0}%</td>
-                      <td>{s.bestTime === null ? "—" : formatTime(s.bestTime)}</td>
-                      <td>{s.bestScore ?? "—"}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-            <div>
-              <h3 className="mb-1 text-white/60">Recent games</h3>
-              {stats.recent.length === 0 ? (
-                <p className="text-white/60">No games finished yet.</p>
-              ) : (
-                <ul className="space-y-0.5 tabular-nums">
-                  {stats.recent.map((g) => (
-                    <li key={g.id} className="flex justify-between gap-2">
-                      <span className={g.won ? "text-amber-300" : "text-white/70"}>{g.won ? "Won" : "Lost"}</span>
-                      <span>Draw {g.drawMode}</span>
-                      <span className="text-white/70">{g.tier === null ? "—" : tierName(g.tier)}</span>
-                      <span>{g.moves} moves</span>
-                      <span>{formatTime(g.durationSeconds)}</span>
-                      <span>{g.score} pts</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
+      {drag && (
+        <div ref={ghostRef} className="pointer-events-none fixed z-50" style={{ left: drag.x, top: drag.y }} aria-hidden>
+          {drag.cards.map((card, i) => (
+            <div key={card.id} className="absolute left-0 drop-shadow-2xl" style={{ top: `calc(var(--fan-up) * ${i})` }}>
+              <CardFace card={card} />
             </div>
-          </div>
-        ) : (
-          <p className="text-white/60">Stats are unavailable right now.</p>
-        )}
-        <p className="mt-3 text-xs text-white/50">
-          Win to move up a difficulty level, lose to move down. There are {MAX_TIER} levels per draw mode, from{" "}
-          {TIERS[0]} to {TIERS[MAX_TIER - 1]}.
-          <br />
-          Tip: click a card then a destination, drag and drop, or double-click to send a card to the foundation.
-        </p>
-      </section>
+          ))}
+        </div>
+      )}
+
+      {today && (
+        <DailyPanel
+          today={today}
+          daily={daily}
+          signedIn={!!userId}
+          activeMode={dailyMode(slot)}
+          onPlay={(m) => openSlot(m === 1 ? "daily-1" : "daily-3")}
+          disabled={dealing}
+        />
+      )}
+
+      <StatsPanel stats={stats} signedIn={!!userId} mode={game.drawMode} />
     </main>
   );
 }

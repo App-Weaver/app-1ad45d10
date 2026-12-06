@@ -21,6 +21,7 @@ export interface RecentGame {
   durationSeconds: number;
   score: number;
   tier: number | null;
+  hints: number;
   createdAt: string;
 }
 
@@ -36,6 +37,7 @@ export interface GameResultInput {
   durationSeconds: number;
   score: number;
   tier: number;
+  hints: number;
 }
 
 const empty = (drawMode: DrawMode): ModeStats => ({
@@ -58,7 +60,7 @@ export async function getUserStats(userId: string): Promise<UserStats> {
           FROM solitaire_games
          WHERE user_id = ${userId}
          GROUP BY draw_mode`,
-    sql`SELECT id, draw_mode, won, moves, duration_seconds, score, tier, created_at
+    sql`SELECT id, draw_mode, won, moves, duration_seconds, score, tier, hints, created_at
           FROM solitaire_games
          WHERE user_id = ${userId}
          ORDER BY created_at DESC
@@ -92,6 +94,7 @@ export async function getUserStats(userId: string): Promise<UserStats> {
     durationSeconds: Number(r.duration_seconds),
     score: Number(r.score),
     tier: r.tier === null ? null : Number(r.tier),
+    hints: Number(r.hints ?? 0),
     createdAt: new Date(r.created_at as string).toISOString(),
   }));
   return { modes, recent };
@@ -99,6 +102,6 @@ export async function getUserStats(userId: string): Promise<UserStats> {
 
 export async function insertGameResult(userId: string, g: GameResultInput): Promise<void> {
   const sql = await getDb();
-  await sql`INSERT INTO solitaire_games (user_id, draw_mode, won, moves, duration_seconds, score, tier)
-            VALUES (${userId}, ${g.drawMode}, ${g.won}, ${g.moves}, ${g.durationSeconds}, ${g.score}, ${g.tier})`;
+  await sql`INSERT INTO solitaire_games (user_id, draw_mode, won, moves, duration_seconds, score, tier, hints)
+            VALUES (${userId}, ${g.drawMode}, ${g.won}, ${g.moves}, ${g.durationSeconds}, ${g.score}, ${g.tier}, ${g.hints})`;
 }

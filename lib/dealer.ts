@@ -1,30 +1,29 @@
-import { newGameForTier } from "./difficulty";
 import type { DrawMode, GameState } from "./solitaire";
+import { runTask, type HintResult, type SolutionResult, type WorkerRequest, type WorkerResponse } from "./workerTasks";
 
-interface Request {
-  drawMode: DrawMode;
-  tier: number;
-  resolve: (game: GameState) => void;
+interface Pending {
+  req: WorkerRequest;
+  resolve: (result: unknown) => void;
 }
 
 let worker: Worker | null | undefined;
 let nextId = 0;
-const pending = new Map<number, Request>();
+const pending = new Map<number, Pending>();
 
-const dealHere = (r: Request) => setTimeout(() => r.resolve(newGameForTier(r.drawMode, r.tier)), 0);
+const runHere = (p: Pending) => setTimeout(() => p.resolve(runTask(p.req)), 0);
 
 function getWorker(): Worker | null {
   if (worker !== undefined) return worker;
   try {
     const w = new Worker(new URL("./deal.worker.ts", import.meta.url), { type: "module" });
-    w.onmessage = (e: MessageEvent<{ id: number; game: GameState }>) => {
-      pending.get(e.data.id)?.resolve(e.data.game);
+    w.onmessage = (e: MessageEvent<{ id: number; result: unknown }>) => {
+      pending.get(e.data.id)?.resolve(e.data.result);
       pending.delete(e.data.id);
     };
     w.onerror = () => {
       w.terminate();
       worker = null;
-      for (const r of pending.values()) dealHere(r);
+      for (const p of pending.values()) runHere(p);
       pending.clear();
     };
     worker = w;
@@ -34,17 +33,23 @@ function getWorker(): Worker | null {
   return worker;
 }
 
-/** Deals a winnable game for the tier, off the main thread when Web Workers are available. */
-export function dealGame(drawMode: DrawMode, tier: number): Promise<GameState> {
+/** Runs solver work off the main thread when Web Workers are available. */
+function run<R extends WorkerRequest>(req: R): Promise<WorkerResponse<R>> {
   return new Promise((resolve) => {
-    const request: Request = { drawMode, tier, resolve };
+    const p: Pending = { req, resolve: resolve as (result: unknown) => void };
     const w = getWorker();
     if (!w) {
-      dealHere(request);
+      runHere(p);
       return;
     }
     const id = ++nextId;
-    pending.set(id, request);
-    w.postMessage({ id, drawMode, tier });
+    pending.set(id, p);
+    w.postMessage({ id, req });
   });
 }
+
+export const dealGame = (drawMode: DrawMode, tier: number): Promise<GameState> => run({ type: "deal", drawMode, tier });
+export const dealDaily = (drawMode: DrawMode, day: string): Promise<GameState> => run({ type: "daily", drawMode, day });
+export const findHint = (state: GameState, history: GameState[]): Promise<HintResult> =>
+  run({ type: "hint", state, history });
+export const findSolution = (state: GameState): Promise<SolutionResult | null> => run({ type: "solution", state });

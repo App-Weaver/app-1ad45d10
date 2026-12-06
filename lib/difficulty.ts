@@ -5,7 +5,9 @@ import {
   move,
   newGame,
   type DrawMode,
+  cryptoRng,
   type GameState,
+  type Rng,
   type Source,
 } from "./solitaire";
 import { solve } from "./solver";
@@ -108,20 +110,22 @@ export function rateDeal(deal: GameState): number {
  * how much searching the solver needed, and the pick comes from the band that
  * matches the tier: tier 1 takes the easiest deals, the top tier the hardest.
  */
-export function newGameForTier(drawMode: DrawMode, tier: number): GameState {
+export function newGameForTier(drawMode: DrawMode, tier: number, rng: Rng = cryptoRng): GameState {
   const t = clampTier(tier);
   const rated: { game: GameState; score: number }[] = [];
   for (let attempts = 0; rated.length < WINNABLE_CANDIDATES && (attempts < MAX_ATTEMPTS || rated.length === 0); attempts++) {
-    const game = newGame(drawMode);
+    const game = newGame(drawMode, rng);
     const result = solve(game, SOLVER_BUDGET);
     if (!result.solved) continue;
-    rated.push({ game, score: rateDeal(game) + 2 * Math.log2(1 + result.nodes) + Math.random() * 0.01 });
+    // Integer-only search cost keeps seeded (daily) deals identical across browsers.
+    const searchCost = 32 - Math.clz32(result.nodes);
+    rated.push({ game, score: rateDeal(game) + 2 * searchCost + rng() * 0.01 });
   }
   rated.sort((a, b) => a.score - b.score);
   const center = ((t - MIN_TIER) / (MAX_TIER - MIN_TIER)) * (rated.length - 1);
   const halfBand = rated.length * 0.06;
   const lo = Math.max(0, Math.round(center - halfBand));
   const hi = Math.min(rated.length - 1, Math.round(center + halfBand));
-  const pick = rated[lo + Math.floor(Math.random() * (hi - lo + 1))];
+  const pick = rated[lo + Math.floor(rng() * (hi - lo + 1))];
   return { ...pick.game, tier: t };
 }

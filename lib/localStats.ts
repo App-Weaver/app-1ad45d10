@@ -5,10 +5,11 @@ import type { GameResultInput, ModeStats, RecentGame, UserStats } from "./stats"
 const KEY = "solitaire:v1:guest:results";
 const MAX_RESULTS = 1000;
 
-interface StoredResult extends Omit<GameResultInput, "tier"> {
+interface StoredResult extends Omit<GameResultInput, "tier" | "hints"> {
   id: string;
   createdAt: string;
   tier?: number;
+  hints?: number;
 }
 
 const validTier = (t: unknown): t is number =>
@@ -57,7 +58,7 @@ export function computeStats(results: StoredResult[]): UserStats {
   const recent: RecentGame[] = [...results]
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     .slice(0, 8)
-    .map((r) => ({ ...r, tier: r.tier ?? null }));
+    .map((r) => ({ ...r, tier: r.tier ?? null, hints: r.hints ?? 0 }));
   return { modes, recent };
 }
 

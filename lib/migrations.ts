@@ -29,4 +29,31 @@ export const MIGRATIONS: Migration[] = [
         ADD COLUMN IF NOT EXISTS tier SMALLINT CHECK (tier BETWEEN 1 AND 5)`,
     ],
   },
+  {
+    id: "0003_solitaire_games_hints",
+    statements: [
+      `ALTER TABLE solitaire_games
+        ADD COLUMN IF NOT EXISTS hints INTEGER NOT NULL DEFAULT 0 CHECK (hints >= 0)`,
+    ],
+  },
+  {
+    id: "0004_solitaire_daily_results",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS solitaire_daily_results (
+        user_id TEXT NOT NULL,
+        day DATE NOT NULL,
+        draw_mode SMALLINT NOT NULL CHECK (draw_mode IN (1, 3)),
+        player_name TEXT NOT NULL,
+        won BOOLEAN NOT NULL,
+        moves INTEGER NOT NULL CHECK (moves >= 0),
+        duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0),
+        score INTEGER NOT NULL CHECK (score >= 0),
+        hints INTEGER NOT NULL DEFAULT 0 CHECK (hints >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (user_id, day, draw_mode)
+      )`,
+      `CREATE INDEX IF NOT EXISTS solitaire_daily_leaderboard_idx
+        ON solitaire_daily_results (day, draw_mode, duration_seconds, moves) WHERE won`,
+    ],
+  },
 ];
