@@ -26,11 +26,11 @@ function load(): DailyResult[] {
 }
 
 export function getLocalDaily(): DailyInfo {
-  return { results: load(), leaderboard: null };
+  return { results: load(), leaderboard: null, displayName: null };
 }
 
 /** Keeps only the first finished result per day and mode. */
-export function recordLocalDaily(result: DailyResult): DailyInfo {
+export function recordLocalDaily(result: DailyResult): DailyResult[] {
   const results = load();
   if (!results.some((r) => r.day === result.day && r.drawMode === result.drawMode)) {
     results.push(result);
@@ -40,5 +40,5 @@ export function recordLocalDaily(result: DailyResult): DailyInfo {
       /* storage unavailable */
     }
   }
-  return { results, leaderboard: null };
+  return results;
 }

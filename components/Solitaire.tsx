@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { loadDailyAction, recordDailyAction, recordGameAction } from "@/app/play/actions";
+import { loadDailyAction, recordDailyAction, recordGameAction, setDisplayNameAction } from "@/app/play/actions";
 import { dailyStreak, formatDay, utcDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import { dealDaily, dealGame, findHint, findSolution } from "@/lib/dealer";
 import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
@@ -122,6 +122,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [selected, setSelected] = useState<Source | null>(null);
   const [stats, setStats] = useState<UserStats | null>(initialStats);
   const [daily, setDaily] = useState<DailyInfo | null>(null);
+  const [dailyLoaded, setDailyLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRunning, setAutoRunning] = useState(false);
   const [tierChange, setTierChange] = useState<{ from: number; to: number } | null>(null);
@@ -134,6 +135,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const dealId = useRef(0);
   const ghostRef = useRef<HTMLDivElement>(null);
   const suppressClick = useRef(false);
+  // Read once on mount; later prop identity changes (e.g. after a cookie is set) must not reset the board.
+  const initialStatsRef = useRef(initialStats);
 
   const keyFor = useCallback((s: Slot) => (s === "classic" ? baseKey : `${baseKey}:${s}`), [baseKey]);
 
@@ -189,20 +192,22 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   useEffect(() => {
     const d = utcDay();
-    const startStats = userId ? initialStats : getLocalStats();
+    const startStats = userId ? initialStatsRef.current : getLocalStats();
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setToday(d);
-    if (userId) {
-      void loadDailyAction(d).then(setDaily);
-    } else {
+    if (!userId) {
       setStats(startStats);
       setDaily(getLocalDaily());
     }
+    void loadDailyAction(d).then((info) => {
+      setDaily(userId ? info : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? null });
+      setDailyLoaded(true);
+    });
     const saved = readSaved("classic", d);
     if (saved) showGame("classic", saved);
     else dealInto("classic", 1, startStats?.modes["1"].nextTier ?? DEFAULT_TIER, null);
-  }, [userId, initialStats, readSaved, showGame, dealInto]);
+  }, [userId, readSaved, showGame, dealInto]);
 
   useEffect(() => {
     if (!game) return;
@@ -254,21 +259,40 @@ export default function Solitaire({ userId, initialStats }: Props) {
     [userId],
   );
 
+  /** Guests keep their own results in the browser; the server supplies the leaderboard and display name. */
+  const fromServer = useCallback(
+    (info: DailyInfo): DailyInfo => (userId ? info : { ...info, results: getLocalDaily().results }),
+    [userId],
+  );
+
+  const displayName = daily?.displayName ?? null;
+
   const recordDaily = useCallback(
     async (r: DailyResult) => {
       if (!userId) {
-        setDaily(recordLocalDaily(r));
-        return;
+        const results = recordLocalDaily(r);
+        setDaily((d) => ({ results, leaderboard: d?.leaderboard ?? null, displayName: d?.displayName ?? null }));
+        if (!displayName) return;
+      } else {
+        setDaily((d) =>
+          d && !d.results.some((x) => x.day === r.day && x.drawMode === r.drawMode) ? { ...d, results: [...d.results, r] } : d,
+        );
       }
-      setDaily((d) =>
-        d && !d.results.some((x) => x.day === r.day && x.drawMode === r.drawMode) ? { ...d, results: [...d.results, r] } : d,
-      );
       const result = await recordDailyAction(r);
-      if (result.ok) setDaily(result.daily);
+      if (result.ok) setDaily(fromServer(result.daily));
       else setNotice(result.error);
     },
-    [userId],
+    [userId, displayName, fromServer],
   );
+
+  const saveDisplayName = async (name: string): Promise<string | null> => {
+    const pending = userId ? [] : getLocalDaily().results.filter((r) => r.day === today);
+    const result = await setDisplayNameAction({ name, today, results: pending });
+    if (!result.ok) return result.error;
+    setDaily(fromServer(result.daily));
+    setDailyLoaded(true);
+    return null;
+  };
 
   const recordResult = useCallback(
     (g: GameState, didWin: boolean) => {
@@ -970,7 +994,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
         <DailyPanel
           today={today}
           daily={daily}
+          loaded={dailyLoaded}
           signedIn={!!userId}
+          onSaveName={saveDisplayName}
           activeMode={dailyMode(slot)}
           onPlay={(m) => openSlot(m === 1 ? "daily-1" : "daily-3")}
           disabled={dealing}

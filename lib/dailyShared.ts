@@ -21,7 +21,10 @@ export interface LeaderRow {
 
 export interface DailyInfo {
   results: DailyResult[];
+  /** Null when the leaderboard couldn't be loaded. */
   leaderboard: Record<"1" | "3", LeaderRow[]> | null;
+  /** Name shown on the leaderboard; null until the player picks one. */
+  displayName: string | null;
 }
 
 /** Daily challenges roll over at midnight UTC so everyone shares the same deal. */

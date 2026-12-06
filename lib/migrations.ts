@@ -56,4 +56,14 @@ export const MIGRATIONS: Migration[] = [
         ON solitaire_daily_results (day, draw_mode, duration_seconds, moves) WHERE won`,
     ],
   },
+  {
+    id: "0005_solitaire_players",
+    statements: [
+      `CREATE TABLE IF NOT EXISTS solitaire_players (
+        player_id TEXT PRIMARY KEY,
+        display_name TEXT NOT NULL CHECK (char_length(display_name) BETWEEN 1 AND 40),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+    ],
+  },
 ];

@@ -2,8 +2,9 @@
 
 import { MAX_TIER, MIN_TIER } from "@/lib/difficulty";
 import { getCurrentUser } from "@/lib/auth/session";
-import { getDailyInfo, insertDailyResult } from "@/lib/daily";
-import { isValidDailyDay, type DailyInfo } from "@/lib/dailyShared";
+import { getDailyInfo, getDisplayName, insertDailyResult, saveDisplayName } from "@/lib/daily";
+import { isValidDailyDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
+import { DISPLAY_NAME_MAX, DISPLAY_NAME_MIN, cleanDisplayName, getPlayer } from "@/lib/player";
 import { getUserStats, insertGameResult, type UserStats } from "@/lib/stats";
 
 function isInt(n: unknown, max: number): n is number {
@@ -45,29 +46,8 @@ export async function recordGameAction(input: {
   }
 }
 
-export async function loadDailyAction(today: unknown): Promise<DailyInfo | null> {
-  const user = await getCurrentUser();
-  if (!user || typeof today !== "string" || !isValidDailyDay(today)) return null;
-  try {
-    return await getDailyInfo(user.id, today);
-  } catch (error) {
-    console.error("Failed to load daily challenge", error);
-    return null;
-  }
-}
-
-export async function recordDailyAction(input: {
-  day: unknown;
-  drawMode: unknown;
-  won: unknown;
-  moves: unknown;
-  durationSeconds: unknown;
-  score: unknown;
-  hints: unknown;
-}): Promise<{ ok: true; daily: DailyInfo } | { ok: false; error: string }> {
-  const user = await getCurrentUser();
-  if (!user) return { ok: false, error: "Not signed in." };
-  const { day, drawMode, won, moves, durationSeconds, score, hints } = input ?? {};
+function parseDailyResult(input: unknown): DailyResult | null {
+  const { day, drawMode, won, moves, durationSeconds, score, hints } = (input ?? {}) as Record<string, unknown>;
   if (
     typeof day !== "string" ||
     !isValidDailyDay(day) ||
@@ -78,13 +58,56 @@ export async function recordDailyAction(input: {
     !isInt(score, 1_000_000) ||
     !isInt(hints, 10_000)
   ) {
-    return { ok: false, error: "Invalid daily result." };
+    return null;
   }
+  return { day, drawMode, won, moves, durationSeconds, score, hints };
+}
+
+type DailyResponse = { ok: true; daily: DailyInfo } | { ok: false; error: string };
+
+/** Today's leaderboard is public; results and display name are included for the current player. */
+export async function loadDailyAction(today: unknown): Promise<DailyInfo | null> {
+  if (typeof today !== "string" || !isValidDailyDay(today)) return null;
   try {
-    await insertDailyResult(user, { day, drawMode, won, moves, durationSeconds, score, hints });
-    return { ok: true, daily: await getDailyInfo(user.id, day) };
+    return await getDailyInfo(await getPlayer(false), today);
+  } catch (error) {
+    console.error("Failed to load daily challenge", error);
+    return null;
+  }
+}
+
+export async function recordDailyAction(input: unknown): Promise<DailyResponse> {
+  const result = parseDailyResult(input);
+  if (!result) return { ok: false, error: "Invalid daily result." };
+  try {
+    const player = await getPlayer(true);
+    if (!player) return { ok: false, error: "Could not identify you." };
+    const name = await getDisplayName(player);
+    if (!name) return { ok: false, error: "Enter a display name to post your result to the leaderboard." };
+    await insertDailyResult(player.id, name, result);
+    return { ok: true, daily: await getDailyInfo(player, result.day) };
   } catch (error) {
     console.error("Failed to record daily result", error);
     return { ok: false, error: "Could not save your daily result." };
+  }
+}
+
+/** Sets the leaderboard name and posts any of the player's daily results that were only saved in the browser. */
+export async function setDisplayNameAction(input: { name: unknown; today: unknown; results: unknown }): Promise<DailyResponse> {
+  const name = cleanDisplayName(input?.name);
+  if (!name) return { ok: false, error: `Display names must be ${DISPLAY_NAME_MIN}–${DISPLAY_NAME_MAX} characters.` };
+  const today = input?.today;
+  if (typeof today !== "string" || !isValidDailyDay(today)) return { ok: false, error: "Invalid day." };
+  const pendingInput = Array.isArray(input?.results) ? input.results.slice(0, 4) : [];
+  const pending = pendingInput.map(parseDailyResult).filter((r): r is DailyResult => r !== null);
+  try {
+    const player = await getPlayer(true);
+    if (!player) return { ok: false, error: "Could not identify you." };
+    await saveDisplayName(player.id, name);
+    for (const r of pending) await insertDailyResult(player.id, name, r);
+    return { ok: true, daily: await getDailyInfo(player, today) };
+  } catch (error) {
+    console.error("Failed to save display name", error);
+    return { ok: false, error: "Could not save your display name." };
   }
 }

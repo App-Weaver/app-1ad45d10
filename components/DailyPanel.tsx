@@ -1,4 +1,6 @@
-import Link from "next/link";
+"use client";
+
+import { useState, type FormEvent } from "react";
 import { dailyStreak, formatDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import type { DrawMode } from "@/lib/solitaire";
 import { formatTime } from "./Cards";
@@ -6,7 +8,10 @@ import { formatTime } from "./Cards";
 interface Props {
   today: string;
   daily: DailyInfo | null;
+  loaded: boolean;
   signedIn: boolean;
+  /** Resolves to an error message, or null on success. */
+  onSaveName: (name: string) => Promise<string | null>;
   activeMode: DrawMode | null;
   onPlay: (mode: DrawMode) => void;
   disabled: boolean;
@@ -18,7 +23,77 @@ function summary(r: DailyResult): string {
   return `Won in ${formatTime(r.durationSeconds)} · ${r.moves} moves${hints}`;
 }
 
-export default function DailyPanel({ today, daily, signedIn, activeMode, onPlay, disabled }: Props) {
+function NameForm({ current, signedIn, onSave }: { current: string | null; signedIn: boolean; onSave: Props["onSaveName"] }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(current ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  if (current && !editing) {
+    return (
+      <p className="text-white/80">
+        On the leaderboard as <strong className="text-white">{current}</strong>{" "}
+        <button
+          onClick={() => {
+            setName(current);
+            setEditing(true);
+          }}
+          className="ml-1 text-xs font-semibold text-white underline"
+        >
+          Change
+        </button>
+      </p>
+    );
+  }
+
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    const message = await onSave(name);
+    setSaving(false);
+    setError(message);
+    if (!message) setEditing(false);
+  };
+
+  return (
+    <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+      <label htmlFor="display-name" className="w-full text-white/80">
+        {current ? "Change your display name:" : "Enter a display name to put your daily results on the leaderboard."}
+      </label>
+      <input
+        id="display-name"
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        minLength={2}
+        maxLength={24}
+        required
+        placeholder="Display name"
+        autoComplete="nickname"
+        className="min-w-0 flex-1 rounded-md bg-white px-3 py-1.5 text-slate-900 placeholder:text-slate-400"
+      />
+      <button
+        type="submit"
+        disabled={saving}
+        className="rounded-md bg-amber-300 px-3 py-1.5 font-semibold text-slate-900 hover:bg-amber-200 disabled:opacity-50"
+      >
+        {saving ? "Saving…" : current ? "Save" : "Join leaderboard"}
+      </button>
+      {current && (
+        <button type="button" onClick={() => setEditing(false)} className="text-xs text-white/70 underline">
+          Cancel
+        </button>
+      )}
+      {error && (
+        <p role="alert" className="w-full text-xs text-red-200">
+          {error}
+        </p>
+      )}
+      {!current && !signedIn && <p className="w-full text-xs text-white/50">No account needed. Your name is remembered in this browser.</p>}
+    </form>
+  );
+}
+
+export default function DailyPanel({ today, daily, loaded, signedIn, onSaveName, activeMode, onPlay, disabled }: Props) {
   const results = daily?.results ?? [];
   const streak = dailyStreak(results, today);
   const boardMode: DrawMode = activeMode ?? 1;
@@ -61,13 +136,13 @@ export default function DailyPanel({ today, daily, signedIn, activeMode, onPlay,
 
       <div className="mt-4">
         <h3 className="mb-1 text-white/60">Today&apos;s leaderboard · Draw {boardMode}</h3>
-        {!signedIn ? (
-          <p className="text-white/60">
-            <Link href="/auth/sign-in" className="font-semibold text-white underline">
-              Sign in
-            </Link>{" "}
-            to post your time and see today&apos;s leaderboard.
-          </p>
+        <div className="mb-3">
+          {loaded ? (
+            <NameForm key={daily?.displayName ?? ""} current={daily?.displayName ?? null} signedIn={signedIn} onSave={onSaveName} />
+          ) : null}
+        </div>
+        {!loaded ? (
+          <p className="text-white/60">Loading the leaderboard…</p>
         ) : !daily?.leaderboard ? (
           <p className="text-white/60">The leaderboard is unavailable right now.</p>
         ) : board.length === 0 ? (
