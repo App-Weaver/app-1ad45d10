@@ -953,7 +953,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
         ) : (
           <TierMeter tier={tier} wins={tier < MAX_TIER ? streakWins : null} />
         )}
-        <div className="flex flex-wrap items-center gap-2 text-sm">
+        <div className="flex w-full flex-wrap items-center gap-2 text-sm sm:w-auto sm:flex-1 sm:pl-2">
           {canAutoComplete(game) && !autoRunning && !locked && (
             <button onClick={() => setAutoRunning(true)} className={`${btn} anim-pop bg-amber-400 text-slate-900 hover:bg-amber-300`}>
               Auto-complete
@@ -965,7 +965,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
           <button onClick={askHint} disabled={locked || activeHint !== null} className={btnGhost}>
             Hint
           </button>
-          <div className="flex gap-2 border-l border-white/20 pl-2 sm:ml-2 sm:pl-4" role="group" aria-label="End or restart this game">
+          <div className="ml-auto flex gap-2" role="group" aria-label="End or restart this game">
             <button onClick={restart} disabled={!canRestart} className={btnGhost} title="Start this deal again from the beginning">
               Restart
             </button>

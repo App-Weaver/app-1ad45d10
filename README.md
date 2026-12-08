@@ -18,7 +18,7 @@ Klondike solitaire built with the Next.js App Router, with **Draw 1** and **Draw
 
 ## How to play
 
-Click the stock to draw (1 or 3 cards, depending on the mode). Move cards by clicking a card and then its destination, by dragging, or by double-clicking to send it to a foundation (or the first legal tableau spot). Undo, Hint and (when available) Auto-complete are in the toolbar, with Restart and Give up grouped at its right end. Giving up ends the game as a loss; the game-over card then offers a new game or the solution replay.
+Click the stock to draw (1 or 3 cards, depending on the mode). Move cards by clicking a card and then its destination, by dragging, or by double-clicking to send it to a foundation (or the first legal tableau spot). Undo, Hint and (when available) Auto-complete are in the toolbar, with Restart and Give up pinned to its far right. Giving up ends the game as a loss; the game-over card then offers a new game or the solution replay.
 
 ## Environment variables (server only)
 
