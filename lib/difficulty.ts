@@ -30,10 +30,40 @@ export function tierName(tier: number): string {
   return TIERS[clampTier(tier) - 1];
 }
 
-/** Winning moves the player up a tier; losing moves them down. */
-export function nextTier(tier: number | null | undefined, won: boolean): number {
-  if (tier === null || tier === undefined) return DEFAULT_TIER;
-  return clampTier(tier + (won ? 1 : -1));
+/** Wins in a row at one level needed before the player is offered the next level. */
+export const WINS_TO_LEVEL_UP = 2;
+
+export interface TierProgress {
+  /** Level for the next game unless the player accepts a pending promotion. */
+  nextTier: number;
+  /** Consecutive wins at `nextTier` (0 after a loss). */
+  streak: number;
+  /** Whether the player should be asked about moving up a level. */
+  promotion: boolean;
+}
+
+/**
+ * Level progress from one mode's finished games, oldest first. A loss eases the
+ * next game by a level. Each `WINS_TO_LEVEL_UP` wins in a row at the same level
+ * earn an offer to move up; staying (declining) restarts the count, and moving up
+ * shows in the next game's level.
+ */
+export function tierProgress(games: { won: boolean; tier: number | null }[]): TierProgress {
+  const last = games[games.length - 1];
+  if (!last || last.tier === null) return { nextTier: DEFAULT_TIER, streak: 0, promotion: false };
+  const tier = clampTier(last.tier);
+  if (!last.won) return { nextTier: clampTier(tier - 1), streak: 0, promotion: false };
+  let streak = 0;
+  for (let i = games.length - 1; i >= 0 && games[i].won && games[i].tier === last.tier; i--) streak++;
+  return { nextTier: tier, streak, promotion: tier < MAX_TIER && streak % WINS_TO_LEVEL_UP === 0 };
+}
+
+/** Progress after one more finished game, given the progress before it. */
+export function advanceProgress(before: TierProgress, game: { won: boolean; tier: number }): TierProgress {
+  const tier = clampTier(game.tier);
+  if (!game.won) return { nextTier: clampTier(tier - 1), streak: 0, promotion: false };
+  const streak = (before.nextTier === tier ? before.streak : 0) + 1;
+  return { nextTier: tier, streak, promotion: tier < MAX_TIER && streak % WINS_TO_LEVEL_UP === 0 };
 }
 
 function firstFaceUp(pile: GameState["tableau"][number]): number {

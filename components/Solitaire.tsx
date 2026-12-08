@@ -10,14 +10,26 @@ import {
 } from "@/app/play/actions";
 import { dailyStreak, formatDay, localDay, type DailyInfo, type DailyResult } from "@/lib/dailyShared";
 import { dealDaily, dealGame, findHint, findSolution } from "@/lib/dealer";
-import { DEFAULT_TIER, MAX_TIER, TIERS, clampTier, nextTier, tierName } from "@/lib/difficulty";
+import {
+  MAX_TIER,
+  TIERS,
+  WINS_TO_LEVEL_UP,
+  advanceProgress,
+  clampTier,
+  tierName,
+  tierProgress,
+  type TierProgress,
+} from "@/lib/difficulty";
 import { getLocalDaily, recordLocalDaily } from "@/lib/localDaily";
 import {
   getBrowserId,
   getLocalStats,
+  getPromotionAnswers,
   getUnimportedResults,
   markResultsHandled,
   recordLocalGame,
+  savePromotionAnswer,
+  type PromotionAnswer,
   type StoredResult,
 } from "@/lib/localStats";
 import { useMotionSetting } from "@/lib/settings";
@@ -99,22 +111,123 @@ function covers(a: Source, b: Source): boolean {
   return sameSource(a, b);
 }
 
-function withNextTier(stats: UserStats | null, mode: DrawMode, tier: number): UserStats | null {
-  if (!stats) return stats;
-  const key = String(mode) as "1" | "3";
-  return { ...stats, modes: { ...stats.modes, [key]: { ...stats.modes[key], nextTier: tier } } };
+type Answers = Partial<Record<"1" | "3", PromotionAnswer>>;
+
+interface Planned extends TierProgress {
+  /** How the player answered this mode's current level-up offer, if they have. */
+  answered: "up" | "stay" | null;
 }
 
-function TierMeter({ tier }: { tier: number }) {
+/** Level progress for a mode, with the player's answer to a pending level-up offer applied. */
+function planned(stats: UserStats | null, answers: Answers, mode: DrawMode): Planned {
+  const key = String(mode) as "1" | "3";
+  const m = stats?.modes[key];
+  if (!m) return { ...tierProgress([]), answered: null };
+  const a = answers[key];
+  if (m.promotion && a && a.played === m.played) {
+    return { nextTier: a.tier, streak: m.streak, promotion: false, answered: a.tier > m.nextTier ? "up" : "stay" };
+  }
+  return { nextTier: m.nextTier, streak: m.streak, promotion: m.promotion, answered: null };
+}
+
+/** Optimistically applies a finished game while the server records it. */
+function withResult(stats: UserStats | null, g: { drawMode: DrawMode; won: boolean; tier: number }): UserStats | null {
+  if (!stats) return stats;
+  const key = String(g.drawMode) as "1" | "3";
+  const m = stats.modes[key];
+  const progress = advanceProgress(m, g);
+  return {
+    ...stats,
+    modes: { ...stats.modes, [key]: { ...m, ...progress, played: m.played + 1, wins: m.wins + (g.won ? 1 : 0) } },
+  };
+}
+
+function TierMeter({ tier, wins }: { tier: number; wins: number | null }) {
   return (
     <div className="flex items-center gap-2 text-sm" aria-label={`Difficulty: ${tierName(tier)}, level ${tier} of ${MAX_TIER}`}>
       <span className="text-white/60">Difficulty</span>
       <span className="flex gap-0.5" aria-hidden>
         {TIERS.map((_, i) => (
-          <span key={i} className={`h-3 w-1.5 rounded-sm ${i < tier ? "bg-amber-300" : "bg-white/20"}`} />
+          <span
+            key={i}
+            className={`h-3 w-1.5 rounded-sm transition-colors duration-500 motion-reduce:transition-none ${i < tier ? "bg-amber-300" : "bg-white/20"}`}
+          />
         ))}
       </span>
       <strong>{tierName(tier)}</strong>
+      {wins !== null && (
+        <span
+          className="flex items-center gap-1 text-xs text-white/60"
+          title={`Win ${WINS_TO_LEVEL_UP} in a row to be offered ${tierName(tier + 1)}`}
+          aria-label={`${wins} of ${WINS_TO_LEVEL_UP} wins in a row toward ${tierName(tier + 1)}`}
+        >
+          {Array.from({ length: WINS_TO_LEVEL_UP }, (_, i) => (
+            <span
+              key={i}
+              aria-hidden
+              className={`h-2 w-2 rounded-full transition duration-300 motion-reduce:transition-none ${i < wins ? "scale-110 bg-emerald-300" : "bg-white/20"}`}
+            />
+          ))}
+          <span aria-hidden>
+            {wins}/{WINS_TO_LEVEL_UP} wins
+          </span>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function PromotionDialog({ from, onAnswer }: { from: number; onAnswer: (up: boolean) => void }) {
+  const upRef = useRef<HTMLButtonElement>(null);
+  const answer = useRef(onAnswer);
+  useEffect(() => {
+    answer.current = onAnswer;
+  });
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null;
+    upRef.current?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") answer.current(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      opener?.focus?.();
+    };
+  }, []);
+  const to = from + 1;
+  return (
+    <div className="anim-fade fixed inset-0 z-[60] flex items-center justify-center bg-black/50 px-4" role="presentation">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="promotion-title"
+        aria-describedby="promotion-body"
+        className="anim-pop w-full max-w-sm rounded-2xl bg-white px-6 py-6 text-center text-slate-900 shadow-2xl"
+      >
+        <p className="text-sm font-semibold uppercase tracking-wide text-emerald-700">{WINS_TO_LEVEL_UP} wins in a row</p>
+        <h2 id="promotion-title" className="mt-1 text-2xl font-extrabold">
+          Move up to {tierName(to)}?
+        </h2>
+        <p id="promotion-body" className="mt-2 text-slate-600">
+          You&apos;ve mastered {tierName(from)}. Your next deal can be harder, or you can stay at {tierName(from)} for now.
+        </p>
+        <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:justify-center">
+          <button
+            ref={upRef}
+            onClick={() => onAnswer(true)}
+            className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white transition duration-150 hover:bg-emerald-800 active:scale-95 motion-reduce:transition-none"
+          >
+            Move up to {tierName(to)}
+          </button>
+          <button
+            onClick={() => onAnswer(false)}
+            className="rounded-lg bg-slate-100 px-5 py-2.5 font-semibold text-slate-800 transition duration-150 hover:bg-slate-200 active:scale-95 motion-reduce:transition-none"
+          >
+            Stay at {tierName(from)}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -138,6 +251,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [day, setDay] = useState<string | null>(null);
   const [selected, setSelected] = useState<Source | null>(null);
   const [stats, setStats] = useState<UserStats | null>(initialStats);
+  const [answers, setAnswers] = useState<Answers>({});
   const [daily, setDaily] = useState<DailyInfo | null>(null);
   const [dailyLoaded, setDailyLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -217,9 +331,11 @@ export default function Solitaire({ userId, initialStats }: Props) {
   useEffect(() => {
     const d = localDay();
     const startStats = userId ? initialStatsRef.current : getLocalStats();
+    const startAnswers = getPromotionAnswers(userId ?? "guest");
     // Hydrate from browser-only storage after mount.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setToday(d);
+    setAnswers(startAnswers);
     if (!userId) {
       setStats(startStats);
       setDaily(getLocalDaily());
@@ -233,7 +349,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
     });
     const saved = readSaved("classic", d);
     if (saved) showGame("classic", saved);
-    else dealInto("classic", 1, startStats?.modes["1"].nextTier ?? DEFAULT_TIER, null);
+    else dealInto("classic", 1, planned(startStats, startAnswers, 1).nextTier, null);
   }, [userId, readSaved, showGame, dealInto]);
 
   // Roll the daily panel over at local midnight while the page stays open.
@@ -301,7 +417,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
         setStats(recordLocalGame(input));
         return;
       }
-      setStats((s) => withNextTier(s, g.drawMode, nextTier(input.tier, didWin)));
+      setStats((s) => withResult(s, input));
       const result = await recordGameAction(input);
       if (result.ok) setStats(result.stats);
       else setNotice(result.error);
@@ -359,7 +475,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
     });
     // An untouched deal was dealt at the account's old level; re-deal it at the carried-over level.
     if (game && slot === "classic" && game.moves === 0 && !dealing) {
-      const carried = result.stats.modes[String(game.drawMode) as "1" | "3"].nextTier;
+      const carried = planned(result.stats, answers, game.drawMode).nextTier;
       if (carried !== clampTier(game.tier)) dealInto("classic", game.drawMode, carried, null);
     }
   };
@@ -442,17 +558,17 @@ export default function Solitaire({ userId, initialStats }: Props) {
       }
       const lost = abandoning || gaveUp;
       setLastDeal(lost ? initial : null);
-      let tier = stats?.modes[String(mode) as "1" | "3"].nextTier ?? DEFAULT_TIER;
+      let tier = planned(stats, answers, mode).nextTier;
       if (game.drawMode === mode) {
         const current = clampTier(game.tier);
-        tier = won ? nextTier(current, true) : lost ? nextTier(current, false) : current;
+        tier = won ? tier : lost ? clampTier(current - 1) : current;
         setTierChange(tier !== current ? { from: current, to: tier } : null);
       } else {
         setTierChange(null);
       }
       dealInto("classic", mode, tier, null);
     },
-    [game, recorded, won, gaveUp, initial, stats, recordResult, dealInto],
+    [game, recorded, won, gaveUp, initial, stats, answers, recordResult, dealInto],
   );
 
   const openSlot = (s: Slot, classicMode: DrawMode = 1) => {
@@ -467,7 +583,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
     }
     const dm = dailyMode(s);
     if (dm) dealInto(s, dm, DAILY_TIER, today);
-    else dealInto(s, classicMode, stats?.modes[String(classicMode) as "1" | "3"].nextTier ?? DEFAULT_TIER, null);
+    else dealInto(s, classicMode, planned(stats, answers, classicMode).nextTier, null);
   };
 
   const motionView = replay?.status === "ready" ? replay.frames[replay.index] : game;
@@ -727,7 +843,33 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const wasteShown = view.waste.slice(-(fanned + view.drawMode));
   const fanStart = wasteShown.length - fanned;
   const tier = clampTier(game.tier);
-  const tierAfterWin = nextTier(tier, true);
+  const progress = planned(stats, answers, game.drawMode);
+  const streakWins =
+    progress.nextTier !== tier ? 0 : progress.promotion ? WINS_TO_LEVEL_UP : progress.streak % WINS_TO_LEVEL_UP;
+  const askPromotion =
+    !isDaily && !replay && !dealing && progress.promotion && progress.nextTier === tier && (won || game.moves === 0);
+  let nextGameText = `You're at the top difficulty: ${tierName(tier)}`;
+  if (progress.answered === "up") nextGameText = `Next game: ${tierName(progress.nextTier)} (harder)`;
+  else if (progress.answered === "stay") nextGameText = `Staying at ${tierName(tier)}. Win ${WINS_TO_LEVEL_UP} more in a row to be offered ${tierName(tier + 1)} again.`;
+  else if (tier < MAX_TIER && !progress.promotion) {
+    const left = WINS_TO_LEVEL_UP - (progress.streak % WINS_TO_LEVEL_UP);
+    nextGameText = `Win ${left} more in a row to be offered ${tierName(tier + 1)}.`;
+  }
+
+  const answerPromotion = (up: boolean) => {
+    const mode = game.drawMode;
+    const key = String(mode) as "1" | "3";
+    const m = stats?.modes[key];
+    if (!m) return;
+    const answer: PromotionAnswer = { played: m.played, tier: up ? clampTier(m.nextTier + 1) : m.nextTier };
+    savePromotionAnswer(userId ?? "guest", mode, answer);
+    setAnswers((a) => ({ ...a, [key]: answer }));
+    // An untouched deal (e.g. after a reload) was dealt at the old level; deal one at the new level.
+    if (up && !won && game.moves === 0) {
+      setTierChange({ from: tier, to: answer.tier });
+      dealInto("classic", mode, answer.tier, null);
+    }
+  };
   const streak = daily && today ? dailyStreak(daily.results, today) : 0;
   const showOverlays = !replay;
 
@@ -817,7 +959,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
             <span className="text-white/60">Daily challenge</span> <strong>{day ? formatDay(day) : ""}</strong>
           </p>
         ) : (
-          <TierMeter tier={tier} />
+          <TierMeter tier={tier} wins={tier < MAX_TIER ? streakWins : null} />
         )}
         <div className="flex flex-wrap gap-2 text-sm">
           {canAutoComplete(game) && !autoRunning && !locked && (
@@ -1101,11 +1243,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
                     {hints ? ` · ${plural(hints, "hint")}` : ""}
                   </p>
                   <p className="mt-1 text-sm font-semibold text-emerald-800">
-                    {isDaily
-                      ? `Daily streak: ${plural(streak, "day")}`
-                      : tierAfterWin > tier
-                        ? `Next game: ${tierName(tierAfterWin)} (harder)`
-                        : `You're at the top difficulty: ${tierName(tier)}`}
+                    {isDaily ? `Daily streak: ${plural(streak, "day")}` : nextGameText}
                   </p>
                 </>
               ) : playedElsewhere && dailyDone ? (
@@ -1182,6 +1320,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
         Animate card moves
         {motionSetting.reduced && <span className="text-white/50">(off because your device asks for reduced motion)</span>}
       </label>
+
+      {askPromotion && <PromotionDialog from={tier} onAnswer={answerPromotion} />}
 
       <StatsPanel stats={stats} signedIn={!!userId} mode={game.drawMode} />
     </main>

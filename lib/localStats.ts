@@ -1,4 +1,4 @@
-import { MAX_TIER, MIN_TIER, nextTier } from "./difficulty";
+import { MAX_TIER, MIN_TIER, tierProgress } from "./difficulty";
 import type { DrawMode } from "./solitaire";
 import type { GameResultInput, ModeStats, RecentGame, UserStats } from "./stats";
 
@@ -44,14 +44,13 @@ export function computeStats(results: StoredResult[]): UserStats {
   for (const mode of [1, 3] as DrawMode[]) {
     const games = results.filter((r) => r.drawMode === mode);
     const wins = games.filter((r) => r.won);
-    const last = games[games.length - 1];
     const s: ModeStats = {
       drawMode: mode,
       played: games.length,
       wins: wins.length,
       bestTime: wins.length ? Math.min(...wins.map((r) => r.durationSeconds)) : null,
       bestScore: wins.length ? Math.max(...wins.map((r) => r.score)) : null,
-      nextTier: nextTier(last ? (last.tier ?? null) : null, last?.won ?? false),
+      ...tierProgress(games.map((r) => ({ won: r.won, tier: r.tier ?? null }))),
     };
     modes[String(mode) as "1" | "3"] = s;
   }
@@ -118,4 +117,36 @@ export function recordLocalGame(result: GameResultInput): UserStats {
     /* storage unavailable */
   }
   return computeStats(trimmed);
+}
+
+export interface PromotionAnswer {
+  /** Games played in the mode when the player answered, so the answer only applies to that offer. */
+  played: number;
+  tier: number;
+}
+
+const promotionKey = (owner: string) => `solitaire:v1:${owner}:promotion`;
+
+/** The player's answers to "move up a level?", per draw mode. */
+export function getPromotionAnswers(owner: string): Partial<Record<"1" | "3", PromotionAnswer>> {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(promotionKey(owner)) ?? "{}") as Record<string, PromotionAnswer>;
+    const out: Partial<Record<"1" | "3", PromotionAnswer>> = {};
+    for (const k of ["1", "3"] as const) {
+      const a = parsed[k];
+      if (a && Number.isInteger(a.played) && validTier(a.tier)) out[k] = a;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function savePromotionAnswer(owner: string, mode: DrawMode, answer: PromotionAnswer): void {
+  try {
+    const all = { ...getPromotionAnswers(owner), [String(mode)]: answer };
+    window.localStorage.setItem(promotionKey(owner), JSON.stringify(all));
+  } catch {
+    /* storage unavailable */
+  }
 }

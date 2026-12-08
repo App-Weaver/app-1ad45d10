@@ -1,16 +1,14 @@
 import "server-only";
 import { getDb } from "./db";
-import { DEFAULT_TIER, nextTier } from "./difficulty";
+import { DEFAULT_TIER, tierProgress, type TierProgress } from "./difficulty";
 import type { DrawMode } from "./solitaire";
 
-export interface ModeStats {
+export interface ModeStats extends TierProgress {
   drawMode: DrawMode;
   played: number;
   wins: number;
   bestTime: number | null;
   bestScore: number | null;
-  /** Difficulty tier for the next game in this mode. */
-  nextTier: number;
 }
 
 export interface RecentGame {
@@ -47,7 +45,12 @@ const empty = (drawMode: DrawMode): ModeStats => ({
   bestTime: null,
   bestScore: null,
   nextTier: DEFAULT_TIER,
+  streak: 0,
+  promotion: false,
 });
+
+/** Recent games per mode used to work out the current win streak. */
+const PROGRESS_GAMES = 200;
 
 export async function getUserStats(userId: string): Promise<UserStats> {
   const sql = await getDb();
@@ -65,10 +68,13 @@ export async function getUserStats(userId: string): Promise<UserStats> {
          WHERE user_id = ${userId}
          ORDER BY created_at DESC
          LIMIT 8`,
-    sql`SELECT DISTINCT ON (draw_mode) draw_mode, won, tier
-          FROM solitaire_games
-         WHERE user_id = ${userId}
-         ORDER BY draw_mode, created_at DESC, id DESC`,
+    sql`SELECT draw_mode, won, tier
+          FROM (SELECT draw_mode, won, tier, created_at, id,
+                       ROW_NUMBER() OVER (PARTITION BY draw_mode ORDER BY created_at DESC, id DESC) AS rn
+                  FROM solitaire_games
+                 WHERE user_id = ${userId}) latest
+         WHERE rn <= ${PROGRESS_GAMES}
+         ORDER BY draw_mode, created_at, id`,
   ]);
   const modes: UserStats["modes"] = { "1": empty(1), "3": empty(3) };
   for (const r of modeRows) {
@@ -79,12 +85,14 @@ export async function getUserStats(userId: string): Promise<UserStats> {
       wins: Number(r.wins),
       bestTime: r.best_time === null ? null : Number(r.best_time),
       bestScore: r.best_score === null ? null : Number(r.best_score),
-      nextTier: DEFAULT_TIER,
+      ...tierProgress([]),
     };
   }
-  for (const r of lastRows) {
-    const key = String(r.draw_mode) as "1" | "3";
-    modes[key].nextTier = nextTier(r.tier === null ? null : Number(r.tier), Boolean(r.won));
+  for (const key of ["1", "3"] as const) {
+    const games = lastRows
+      .filter((r) => String(r.draw_mode) === key)
+      .map((r) => ({ won: Boolean(r.won), tier: r.tier === null ? null : Number(r.tier) }));
+    Object.assign(modes[key], tierProgress(games));
   }
   const recent: RecentGame[] = recentRows.map((r) => ({
     id: String(r.id),
