@@ -20,13 +20,15 @@ import {
   recordLocalGame,
   type StoredResult,
 } from "@/lib/localStats";
-import type { EngineAction } from "@/lib/solver";
+import { useMotionSetting } from "@/lib/settings";
+import { applyAction, type EngineAction } from "@/lib/solver";
 import type { UserStats } from "@/lib/stats";
 import { DAILY_TIER, type HintResult } from "@/lib/workerTasks";
 import {
   autoCompleteStep,
   autoMoveAnywhere,
   autoMoveToFoundation,
+  boardKey,
   canAutoComplete,
   draw,
   getMovableCards,
@@ -43,6 +45,7 @@ import {
 import { CardBack, CardFace, formatTime } from "./Cards";
 import DailyPanel from "./DailyPanel";
 import StatsPanel from "./StatsPanel";
+import { useCardMotion } from "./useCardMotion";
 
 interface Props {
   userId: string | null;
@@ -116,7 +119,8 @@ function TierMeter({ tier }: { tier: number }) {
   );
 }
 
-const btn = "rounded-md px-3 py-1.5 font-semibold disabled:opacity-40";
+const btn =
+  "rounded-md px-3 py-1.5 font-semibold transition duration-150 enabled:active:scale-95 motion-reduce:transition-none disabled:opacity-40";
 const btnGhost = `${btn} bg-white/15 hover:bg-white/25`;
 const btnSolid = `${btn} bg-white text-emerald-800 hover:bg-white/90`;
 
@@ -152,6 +156,11 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const suppressClick = useRef(false);
   // Read once on mount; later prop identity changes (e.g. after a cookie is set) must not reset the board.
   const initialStatsRef = useRef(initialStats);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const dropRects = useRef(new Map<string, DOMRect>());
+  const hintLine = useRef<{ start: GameState; actions: EngineAction[] } | null>(null);
+  const motionSetting = useMotionSetting();
+  const motion = motionSetting.motion;
 
   const keyFor = useCallback((s: Slot) => (s === "classic" ? baseKey : `${baseKey}:${s}`), [baseKey]);
 
@@ -398,9 +407,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
       const next = autoCompleteStep(game);
       if (next) setGame(next);
       else setAutoRunning(false);
-    }, 90);
+    }, motion ? 160 : 90);
     return () => window.clearTimeout(id);
-  }, [autoRunning, game]);
+  }, [autoRunning, game, motion]);
 
   useEffect(() => {
     if (replay?.status !== "ready" || !replay.playing) return;
@@ -460,6 +469,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
     if (dm) dealInto(s, dm, DAILY_TIER, today);
     else dealInto(s, classicMode, stats?.modes[String(classicMode) as "1" | "3"].nextTier ?? DEFAULT_TIER, null);
   };
+
+  const motionView = replay?.status === "ready" ? replay.frames[replay.index] : game;
+  useCardMotion(boardRef, motionView, motion, dropRects);
 
   if (!game) {
     return <div className="flex flex-1 items-center justify-center text-white/80">Shuffling a winnable deal…</div>;
@@ -521,14 +533,45 @@ export default function Solitaire({ userId, initialStats }: Props) {
     setSelected(null);
   };
 
+  const canRestart = !!initial && !locked && boardKey(game) !== boardKey(initial);
+
+  const restart = () => {
+    if (!canRestart || !initial) return;
+    if (!window.confirm("Restart this deal from the beginning? Your time, moves and hints keep counting, and Undo can take the restart back.")) {
+      return;
+    }
+    setHint(null);
+    apply({ ...initial, tier: game.tier, moves: game.moves + 1 });
+  };
+
+  /** The rest of the last hint's winning line, if the player is still on it. */
+  const continueLine = (g: GameState): EngineAction[] | null => {
+    const line = hintLine.current;
+    if (!line || line.start.drawMode !== g.drawMode) return null;
+    const target = boardKey(g);
+    let at: GameState | null = line.start;
+    for (let i = 0; at && i < line.actions.length; i++) {
+      if (boardKey(at) === target) return line.actions.slice(i);
+      at = applyAction(at, line.actions[i]);
+    }
+    return null;
+  };
+
   const askHint = () => {
     if (locked) return;
     const g = game;
     setSelected(null);
+    // Following a hint keeps you on the same winning line, so the next hint continues it.
+    const rest = continueLine(g);
+    if (rest) {
+      setHint({ game: g, status: "ready", result: { winnable: true, action: rest[0], undoSteps: null, line: rest }, revealed: false });
+      return;
+    }
     setHint({ game: g, status: "checking" });
-    void findHint(g, history).then((result) =>
-      setHint((h) => (h && h.game === g ? { game: g, status: "ready", result, revealed: false } : h)),
-    );
+    void findHint(g, history).then((result) => {
+      if (result.line) hintLine.current = { start: g, actions: result.line };
+      setHint((h) => (h && h.game === g ? { game: g, status: "ready", result, revealed: false } : h));
+    });
   };
 
   const revealHint = () => {
@@ -645,6 +688,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
         suppressClick.current = false;
       }, 0);
       const id = drop ? findTarget(ev.clientX, ev.clientY) : null;
+      ghostRef.current?.querySelectorAll<HTMLElement>("[data-ghost]").forEach((n) => {
+        dropRects.current.set(n.dataset.ghost!, n.getBoundingClientRect());
+      });
       setDrag(null);
       setHover(null);
       if (id) {
@@ -663,7 +709,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
     const id = targetId(t);
     if (drag?.valid.includes(id)) return hover === id ? "ring-4 ring-amber-300" : "ring-2 ring-sky-300";
     if (highlight?.kind === "move" && highlight.target.type === t.type && highlight.target.index === t.index) {
-      return "ring-4 ring-fuchsia-400 animate-pulse";
+      return "ring-4 ring-fuchsia-400 motion-safe:animate-pulse";
     }
     return "";
   };
@@ -676,7 +722,10 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const dragged = (src: Source) => (drag && covers(drag.src, src) ? "opacity-30" : "");
 
-  const wasteShown = view.drawMode === 3 ? view.waste.slice(-3) : view.waste.slice(-1);
+  // A few cards beneath the visible ones are rendered stacked under them, so playing the top card reveals no gap.
+  const fanned = view.drawMode === 3 ? Math.min(3, view.waste.length) : Math.min(1, view.waste.length);
+  const wasteShown = view.waste.slice(-(fanned + view.drawMode));
+  const fanStart = wasteShown.length - fanned;
   const tier = clampTier(game.tier);
   const tierAfterWin = nextTier(tier, true);
   const streak = daily && today ? dailyStreak(daily.results, today) : 0;
@@ -706,7 +755,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
   }
 
   return (
-    <main className="board mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-4 px-2 py-4 sm:px-4">
+    <main data-motion={motion ? "on" : "off"} className="board mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-4 px-2 py-4 sm:px-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
           <div role="tablist" aria-label="Game type" className="flex rounded-lg bg-black/30 p-1 text-sm font-semibold">
@@ -782,6 +831,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
           <button onClick={() => undo()} disabled={locked || history.length === 0} className={btnGhost}>
             Undo
           </button>
+          <button onClick={restart} disabled={!canRestart} className={btnGhost} title="Start this deal again from the beginning">
+            Restart
+          </button>
           <button onClick={giveUp} disabled={locked} className={btnGhost}>
             Give up
           </button>
@@ -794,7 +846,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
       </div>
 
       {replay ? (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-black/40 px-3 py-2 text-sm" role="region" aria-label="Solution replay">
+        <div className="anim-in flex flex-wrap items-center gap-2 rounded-lg bg-black/40 px-3 py-2 text-sm" role="region" aria-label="Solution replay">
           <strong className="mr-1">Solution replay</strong>
           {replay.status === "loading" && <span className="text-white/70">Solving the deal…</span>}
           {replay.status === "failed" && <span className="text-white/70">Couldn&apos;t find the solution for this deal.</span>}
@@ -827,7 +879,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
           </button>
         </div>
       ) : activeHint ? (
-        <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg bg-black/30 px-3 py-2 text-sm">
+        <div role="status" className="anim-in flex flex-wrap items-center gap-3 rounded-lg bg-black/30 px-3 py-2 text-sm">
           <span>{activeHint.status === "checking" ? "Checking whether this position can still be won…" : hintText}</span>
           {activeHint.status === "ready" && !activeHint.revealed && (
             <button onClick={revealHint} className={btnSolid}>
@@ -864,7 +916,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
       )}
 
       {importOffer && (
-        <div role="region" aria-label="Copy browser games" className="flex flex-wrap items-center gap-3 rounded-lg bg-sky-900/60 px-3 py-2 text-sm">
+        <div role="region" aria-label="Copy browser games" className="anim-in flex flex-wrap items-center gap-3 rounded-lg bg-sky-900/60 px-3 py-2 text-sm">
           <span className="flex-1">
             You have {plural(importOffer.length, "game")} saved in this browser from playing as a guest. Copy them and your
             difficulty levels into your account?
@@ -900,29 +952,38 @@ export default function Solitaire({ userId, initialStats }: Props) {
         </p>
       )}
 
-      <div className="relative">
+      <div className="relative" ref={boardRef}>
         <div className="grid justify-between" style={{ gridTemplateColumns: "repeat(7, var(--cw))" }}>
           {view.foundations.map((pile, index) => {
             const target: Target = { type: "foundation", index };
             const src: Source = { type: "foundation", index };
             const top = pile[pile.length - 1];
+            const under = pile[pile.length - 2];
             return (
-              <div key={index} className="relative" data-drop={targetId(target)}>
-                {top ? (
+              <div key={index} className="relative" data-drop={targetId(target)} style={{ height: "var(--ch)" }}>
+                {under ? (
+                  <div key={under.id} data-card={under.id} data-up="1" className="pointer-events-none absolute left-0 top-0">
+                    <CardFace card={under} />
+                  </div>
+                ) : (
                   <div
-                    className={`cursor-pointer ${cardRing(src)} ${dropRing(target)} ${dragged(src)}`}
+                    className={`slot absolute left-0 top-0 flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30 ${top ? "" : dropRing(target)}`}
+                    onClick={() => onEmptyClick(target)}
+                  >
+                    A
+                  </div>
+                )}
+                {top && (
+                  <div
+                    key={top.id}
+                    data-card={top.id}
+                    data-up="1"
+                    className={`absolute left-0 top-0 cursor-pointer ${cardRing(src)} ${dropRing(target)} ${dragged(src)}`}
                     style={{ borderRadius: RADIUS, touchAction: "none" }}
                     onPointerDown={onPointerDown(src)}
                     onClick={() => onSourceClick(src)}
                   >
                     <CardFace card={top} />
-                  </div>
-                ) : (
-                  <div
-                    className={`slot flex cursor-pointer items-center justify-center text-2xl font-bold text-white/30 ${dropRing(target)}`}
-                    onClick={() => onEmptyClick(target)}
-                  >
-                    A
                   </div>
                 )}
               </div>
@@ -934,11 +995,14 @@ export default function Solitaire({ userId, initialStats }: Props) {
             {wasteShown.map((card, i) => {
               const isTop = i === wasteShown.length - 1;
               const src: Source = { type: "waste" };
+              const fan = Math.max(0, i - fanStart);
               return (
                 <div
                   key={card.id}
+                  data-card={card.id}
+                  data-up="1"
                   className={`absolute top-0 ${isTop ? `cursor-pointer ${cardRing(src)} ${dragged(src)}` : "pointer-events-none"}`}
-                  style={{ left: `calc(var(--cw) * ${i * 0.42})`, borderRadius: RADIUS, touchAction: isTop ? "none" : undefined }}
+                  style={{ left: `calc(var(--cw) * ${fan * 0.42})`, borderRadius: RADIUS, touchAction: isTop ? "none" : undefined }}
                   onPointerDown={isTop ? onPointerDown(src) : undefined}
                   onClick={isTop ? () => onSourceClick(src) : undefined}
                   onDoubleClick={isTop ? () => onDoubleClick(src) : undefined}
@@ -954,10 +1018,11 @@ export default function Solitaire({ userId, initialStats }: Props) {
           <button
             onClick={onStockClick}
             aria-label={view.stock.length ? `Stock, ${view.stock.length} cards` : "Recycle waste"}
-            className="relative"
+            className="relative transition-transform duration-100 active:scale-95 motion-reduce:transition-none"
+            data-stock
           >
             <div
-              className={highlight?.kind === "draw" ? "animate-pulse ring-4 ring-fuchsia-400" : ""}
+              className={highlight?.kind === "draw" ? "motion-safe:animate-pulse ring-4 ring-fuchsia-400" : ""}
               style={{ borderRadius: RADIUS }}
             >
               {view.stock.length > 0 ? (
@@ -1002,6 +1067,8 @@ export default function Solitaire({ userId, initialStats }: Props) {
                   return (
                     <div
                       key={card.id}
+                      data-card={card.id}
+                      data-up={card.faceUp ? "1" : "0"}
                       className={`absolute left-0 ${card.faceUp ? "cursor-pointer" : ""} ${cardRing(src)} ${last ? dropRing(target) : ""} ${dragged(src)}`}
                       style={{ top, borderRadius: RADIUS, touchAction: card.faceUp ? "none" : undefined }}
                       onPointerDown={card.faceUp ? onPointerDown(src) : undefined}
@@ -1018,14 +1085,14 @@ export default function Solitaire({ userId, initialStats }: Props) {
         </div>
 
         {showOverlays && dealing && (
-          <div role="status" className="absolute inset-0 flex items-start justify-center rounded-xl bg-emerald-950/60 pt-24">
+          <div role="status" className="anim-fade absolute inset-0 z-50 flex items-start justify-center rounded-xl bg-emerald-950/60 pt-24">
             <p className="rounded-lg bg-black/50 px-5 py-3 font-semibold">Shuffling a winnable deal…</p>
           </div>
         )}
 
         {showOverlays && !dealing && (won || gaveUp || playedElsewhere) && (
-          <div className="absolute inset-0 flex items-start justify-center pt-24">
-            <div className="max-w-sm rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
+          <div className="absolute inset-0 z-50 flex items-start justify-center pt-24">
+            <div className="anim-pop max-w-sm rounded-2xl bg-white/95 px-8 py-6 text-center text-slate-900 shadow-2xl">
               {won ? (
                 <>
                   <h2 className="text-3xl font-extrabold text-emerald-700">{isDaily ? "Daily complete!" : "You won!"}</h2>
@@ -1084,7 +1151,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
       {drag && (
         <div ref={ghostRef} className="pointer-events-none fixed z-50" style={{ left: drag.x, top: drag.y }} aria-hidden>
           {drag.cards.map((card, i) => (
-            <div key={card.id} className="absolute left-0 drop-shadow-2xl" style={{ top: `calc(var(--fan-up) * ${i})` }}>
+            <div key={card.id} data-ghost={card.id} className="absolute left-0 drop-shadow-2xl" style={{ top: `calc(var(--fan-up) * ${i})` }}>
               <CardFace card={card} />
             </div>
           ))}
@@ -1103,6 +1170,18 @@ export default function Solitaire({ userId, initialStats }: Props) {
           disabled={dealing}
         />
       )}
+
+      <label className="flex items-center gap-2 self-start text-sm text-white/80">
+        <input
+          type="checkbox"
+          className="h-4 w-4 accent-amber-300"
+          checked={motion}
+          disabled={motionSetting.reduced}
+          onChange={(e) => motionSetting.setAnimations(e.target.checked)}
+        />
+        Animate card moves
+        {motionSetting.reduced && <span className="text-white/50">(off because your device asks for reduced motion)</span>}
+      </label>
 
       <StatsPanel stats={stats} signedIn={!!userId} mode={game.drawMode} />
     </main>

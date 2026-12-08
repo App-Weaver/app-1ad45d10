@@ -215,6 +215,8 @@ function generate(s: State, drawMode: DrawMode): SolverMove[] {
     const r = s.found[si];
     if (r < 3) continue;
     const card = si * 13 + r - 1;
+    // A safe card would just be played straight back, so taking it down can't help.
+    if (isSafeToFoundation({ ...s, found: s.found.map((f, i) => (i === si ? f - 1 : f)) }, card)) continue;
     for (let t = 0; t < 7; t++) {
       const col = s.tab[t];
       if (col.up.length > 0 && fits(card, col.up[col.up.length - 1])) back.push({ type: "foundation-tableau", suit: SUIT_OF[si], to: t });
@@ -225,32 +227,49 @@ function generate(s: State, drawMode: DrawMode): SolverMove[] {
   return [...toFound, ...reveal.map((r) => r.m), ...fromTalon, ...other, ...back];
 }
 
-export function solve(game: GameState, maxNodes = 40_000): SolveResult {
+/** Plays every safe foundation move, as the search does before branching. */
+function settle(s: State): { state: State; moves: SolverMove[] } {
+  const moves: SolverMove[] = [];
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (let i = 0; i < 7; i++) {
+      const top = s.tab[i].up[s.tab[i].up.length - 1];
+      if (top !== undefined && toFoundation(s, top) && isSafeToFoundation(s, top)) {
+        const m: SolverMove = { type: "tableau-foundation", from: i };
+        moves.push(m);
+        s = apply(s, m);
+        changed = true;
+      }
+    }
+  }
+  return { state: s, moves };
+}
+
+/**
+ * Searches for a win from `game`. Positions in `avoid` (e.g. the player's
+ * earlier positions) are treated as already explored, so the line found never
+ * leads back to where the player has been.
+ */
+export function solve(game: GameState, maxNodes = 40_000, avoid: GameState[] = []): SolveResult {
   const drawMode = game.drawMode;
   const seen = new Set<string>();
   const path: SolverMove[] = [];
   let nodes = 0;
 
-  const autoPlay = (s: State): State => {
-    for (let changed = true; changed; ) {
-      changed = false;
-      for (let i = 0; i < 7; i++) {
-        const top = s.tab[i].up[s.tab[i].up.length - 1];
-        if (top !== undefined && toFoundation(s, top) && isSafeToFoundation(s, top)) {
-          const m: SolverMove = { type: "tableau-foundation", from: i };
-          path.push(m);
-          s = apply(s, m);
-          changed = true;
-        }
-      }
-    }
-    return s;
-  };
+  const start = fromGame(game);
+  const startKeys = new Set([key(start, drawMode), key(settle(start).state, drawMode)]);
+  for (const g of avoid) {
+    if (g.drawMode !== drawMode) continue;
+    const s = fromGame(g);
+    for (const k of [key(s, drawMode), key(settle(s).state, drawMode)]) if (!startKeys.has(k)) seen.add(k);
+  }
 
-  const dfs = (start: State): boolean => {
+  const dfs = (from: State): boolean => {
     if (++nodes > maxNodes) return false;
     const mark = path.length;
-    const s = autoPlay(start);
+    const settled = settle(from);
+    const s = settled.state;
+    path.push(...settled.moves);
     if (s.found.every((r) => r === 13)) return true;
     const k = key(s, drawMode);
     if (seen.has(k)) {
@@ -269,7 +288,7 @@ export function solve(game: GameState, maxNodes = 40_000): SolveResult {
     return false;
   };
 
-  const solved = dfs(fromGame(game));
+  const solved = dfs(start);
   return { solved, nodes, moves: solved ? path : [] };
 }
 
@@ -284,12 +303,16 @@ function foundationSlot(g: GameState, card: Card): number {
  * game (including stock draws) and the position after each one. Every step is
  * played through the game rules, so the last frame is a win when the line is valid.
  */
+export function applyAction(g: GameState, a: EngineAction): GameState | null {
+  return a.kind === "draw" ? draw(g) : move(g, a.src, a.target);
+}
+
 export function planActions(start: GameState, moves: SolverMove[]): { actions: EngineAction[]; frames: GameState[] } {
   const actions: EngineAction[] = [];
   const frames: GameState[] = [];
   let g = start;
   const step = (a: EngineAction): boolean => {
-    const next = a.kind === "draw" ? draw(g) : move(g, a.src, a.target);
+    const next = applyAction(g, a);
     if (!next) return false;
     actions.push(a);
     frames.push(next);

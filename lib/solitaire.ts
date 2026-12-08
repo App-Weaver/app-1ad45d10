@@ -259,3 +259,9 @@ export function isGameState(value: unknown): value is GameState {
     typeof v.score === "number"
   );
 }
+
+/** Identifies a card layout, ignoring score and move count. */
+export function boardKey(state: GameState): string {
+  const pile = (cards: Card[]) => cards.map((c) => c.id + (c.faceUp ? "+" : "-")).join(",");
+  return [state.stock, state.waste, ...state.foundations, ...state.tableau].map(pile).join("|");
+}

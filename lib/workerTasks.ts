@@ -16,6 +16,8 @@ export interface HintResult {
   action: EngineAction | null;
   /** Undo steps back to the most recent position with a known win, when not winnable. */
   undoSteps: number | null;
+  /** The whole winning line from the current position, so later hints can follow it. */
+  line: EngineAction[] | null;
 }
 
 export interface SolutionResult {
@@ -34,9 +36,13 @@ const HINT_BUDGET = 60_000;
 const UNDO_SEARCH_BUDGET = 20_000;
 
 function hint(state: GameState, history: GameState[]): HintResult {
-  const current = solve(state, HINT_BUDGET);
+  // Prefer a line that never returns to a position the player has already left, so
+  // consecutive hints can't undo each other; fall back to any line.
+  let current = solve(state, HINT_BUDGET, history);
+  if (!current.solved && history.length > 0) current = solve(state, HINT_BUDGET);
   if (current.solved) {
-    return { winnable: true, action: planActions(state, current.moves).actions[0] ?? null, undoSteps: null };
+    const { actions } = planActions(state, current.moves);
+    return { winnable: true, action: actions[0] ?? null, undoSteps: null, line: actions };
   }
   // Positions before a winnable one are winnable too, so binary-search for the latest winnable one.
   let lo = 0;
@@ -51,7 +57,7 @@ function hint(state: GameState, history: GameState[]): HintResult {
       hi = mid - 1;
     }
   }
-  return { winnable: false, action: null, undoSteps: best === -1 ? null : history.length - best };
+  return { winnable: false, action: null, undoSteps: best === -1 ? null : history.length - best, line: null };
 }
 
 export function runTask(req: WorkerRequest): unknown {
