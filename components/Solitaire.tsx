@@ -620,14 +620,6 @@ export default function Solitaire({ userId, initialStats }: Props) {
     startNew(mode);
   };
 
-  const onNewGame = () => {
-    if (dealing || isDaily) return;
-    if (game.moves > 0 && !finished && !window.confirm("Start a new game? The current game counts as a loss and the next deal will be easier.")) {
-      return;
-    }
-    startNew(game.drawMode);
-  };
-
   const giveUp = () => {
     if (locked) return;
     const message = isDaily
@@ -961,29 +953,26 @@ export default function Solitaire({ userId, initialStats }: Props) {
         ) : (
           <TierMeter tier={tier} wins={tier < MAX_TIER ? streakWins : null} />
         )}
-        <div className="flex flex-wrap gap-2 text-sm">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
           {canAutoComplete(game) && !autoRunning && !locked && (
-            <button onClick={() => setAutoRunning(true)} className={`${btn} bg-amber-400 text-slate-900 hover:bg-amber-300`}>
+            <button onClick={() => setAutoRunning(true)} className={`${btn} anim-pop bg-amber-400 text-slate-900 hover:bg-amber-300`}>
               Auto-complete
             </button>
           )}
-          <button onClick={askHint} disabled={locked || activeHint !== null} className={btnGhost}>
-            Hint
-          </button>
           <button onClick={() => undo()} disabled={locked || history.length === 0} className={btnGhost}>
             Undo
           </button>
-          <button onClick={restart} disabled={!canRestart} className={btnGhost} title="Start this deal again from the beginning">
-            Restart
+          <button onClick={askHint} disabled={locked || activeHint !== null} className={btnGhost}>
+            Hint
           </button>
-          <button onClick={giveUp} disabled={locked} className={btnGhost}>
-            Give up
-          </button>
-          {!isDaily && (
-            <button onClick={onNewGame} disabled={dealing || !!replay} className={btnSolid}>
-              New game
+          <div className="flex gap-2 border-l border-white/20 pl-2 sm:ml-2 sm:pl-4" role="group" aria-label="End or restart this game">
+            <button onClick={restart} disabled={!canRestart} className={btnGhost} title="Start this deal again from the beginning">
+              Restart
             </button>
-          )}
+            <button onClick={giveUp} disabled={locked} className={btnGhost} title="End this game as a loss">
+              Give up
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1267,7 +1256,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
                 {!won && initial && (
                   <button
                     onClick={() => watchSolution(initial)}
-                    className="rounded-lg bg-slate-800 px-5 py-2.5 font-semibold text-white hover:bg-slate-900"
+                    className="rounded-lg bg-slate-800 px-5 py-2.5 font-semibold text-white transition duration-150 hover:bg-slate-900 active:scale-95 motion-reduce:transition-none"
                   >
                     Watch solution
                   </button>
@@ -1275,7 +1264,7 @@ export default function Solitaire({ userId, initialStats }: Props) {
                 {!isDaily && (
                   <button
                     onClick={() => startNew(game.drawMode)}
-                    className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white hover:bg-emerald-800"
+                    className="rounded-lg bg-emerald-700 px-5 py-2.5 font-semibold text-white transition duration-150 hover:bg-emerald-800 active:scale-95 motion-reduce:transition-none"
                   >
                     {won ? "Play again" : "New game"}
                   </button>
