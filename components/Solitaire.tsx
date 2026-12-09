@@ -32,6 +32,7 @@ import {
   type PromotionAnswer,
   type StoredResult,
 } from "@/lib/localStats";
+import { getOutbox, queueDaily, queueGame, removeFromOutbox, useOnline } from "@/lib/offline";
 import { useMotionSetting } from "@/lib/settings";
 import { applyAction, type EngineAction } from "@/lib/solver";
 import type { UserStats } from "@/lib/stats";
@@ -255,6 +256,9 @@ export default function Solitaire({ userId, initialStats }: Props) {
   const [daily, setDaily] = useState<DailyInfo | null>(null);
   const [dailyLoaded, setDailyLoaded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
+  const online = useOnline();
+  const owner = userId ?? "guest";
   const [autoRunning, setAutoRunning] = useState(false);
   const [tierChange, setTierChange] = useState<{ from: number; to: number } | null>(null);
   const [lastDeal, setLastDeal] = useState<GameState | null>(null);
@@ -343,10 +347,16 @@ export default function Solitaire({ userId, initialStats }: Props) {
       const pending = getUnimportedResults(userId);
       if (pending.length > 0) setImportOffer(pending);
     }
-    void loadDailyAction(d).then((info) => {
-      setDaily(userId ? info : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? null });
-      setDailyLoaded(true);
-    });
+    void loadDailyAction(d)
+      .catch(() => null)
+      .then((info) => {
+        setDaily(
+          userId
+            ? (info ?? { results: getOutbox(userId).daily, leaderboard: null, displayName: null })
+            : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? null },
+        );
+        setDailyLoaded(true);
+      });
     const saved = readSaved("classic", d);
     if (saved) showGame("classic", saved);
     else dealInto("classic", 1, planned(startStats, startAnswers, 1).nextTier, null);
@@ -359,13 +369,15 @@ export default function Solitaire({ userId, initialStats }: Props) {
       const now = localDay();
       if (now === today) return;
       setToday(now);
-      void loadDailyAction(now).then((info) =>
-        setDaily((d) =>
-          userId
-            ? info
-            : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? d?.displayName ?? null },
-        ),
-      );
+      void loadDailyAction(now)
+        .catch(() => null)
+        .then((info) =>
+          setDaily((d) =>
+            userId
+              ? (info ?? { results: d?.results ?? [], leaderboard: null, displayName: d?.displayName ?? null })
+              : { ...getLocalDaily(), leaderboard: info?.leaderboard ?? null, displayName: info?.displayName ?? d?.displayName ?? null },
+          ),
+        );
     };
     const id = window.setInterval(check, 60_000);
     document.addEventListener("visibilitychange", check);
@@ -418,9 +430,15 @@ export default function Solitaire({ userId, initialStats }: Props) {
         return;
       }
       setStats((s) => withResult(s, input));
-      const result = await recordGameAction(input);
-      if (result.ok) setStats(result.stats);
-      else setNotice(result.error);
+      const queued = { ...input, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
+      try {
+        const result = await recordGameAction(input);
+        if (result.ok) setStats(result.stats);
+        else setNotice(result.error);
+      } catch {
+        queueGame(userId, queued);
+        setSyncNote("You're offline. This game is saved on this device and will be added to your account when you reconnect.");
+      }
     },
     [userId],
   );
@@ -444,12 +462,59 @@ export default function Solitaire({ userId, initialStats }: Props) {
           d && !d.results.some((x) => x.day === r.day && x.drawMode === r.drawMode) ? { ...d, results: [...d.results, r] } : d,
         );
       }
-      const result = await recordDailyAction(r);
-      if (result.ok) setDaily(fromServer(result.daily));
-      else setNotice(result.error);
+      try {
+        const result = await recordDailyAction(r);
+        if (result.ok) setDaily(fromServer(result.daily));
+        else setNotice(result.error);
+      } catch {
+        queueDaily(owner, r);
+        setSyncNote("You're offline. Your daily result is saved on this device and will be posted when you reconnect.");
+      }
     },
-    [userId, displayName, fromServer],
+    [userId, owner, displayName, fromServer],
   );
+
+  /** Sends results finished while offline, then refreshes the daily panel. */
+  const syncing = useRef(false);
+  const syncOutbox = useCallback(async (reconnected: boolean) => {
+    if (syncing.current || !navigator.onLine || !today) return;
+    const outbox = getOutbox(owner);
+    if (!reconnected && outbox.games.length === 0 && outbox.daily.length === 0) return;
+    syncing.current = true;
+    let sent = 0;
+    try {
+      if (userId && outbox.games.length > 0) {
+        const result = await importBrowserGamesAction({ browserId: getBrowserId(), results: outbox.games });
+        if (result.ok) {
+          removeFromOutbox(owner, { games: outbox.games });
+          setStats(result.stats);
+          sent += outbox.games.length;
+        }
+      }
+      for (const r of outbox.daily) {
+        const result = await recordDailyAction(r);
+        removeFromOutbox(owner, { daily: [r] });
+        if (result.ok) sent++;
+      }
+      const info = await loadDailyAction(today);
+      if (info) setDaily((d) => (userId ? info : { ...getLocalDaily(), leaderboard: info.leaderboard, displayName: info.displayName ?? d?.displayName ?? null }));
+      if (sent > 0) setSyncNote(`Back online. Synced ${plural(sent, "result")} played offline.`);
+      else setSyncNote((n) => (n?.startsWith("You're offline") ? null : n));
+    } catch {
+      /* still unreachable; try again on the next reconnect */
+    } finally {
+      syncing.current = false;
+    }
+  }, [owner, userId, today]);
+
+  useEffect(() => {
+    // State updates only happen after the server responds.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    void syncOutbox(false);
+    const onOnline = () => void syncOutbox(true);
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [syncOutbox]);
 
   const declineImport = (forever: boolean) => {
     if (forever && userId && importOffer) markResultsHandled(userId, importOffer);
@@ -460,7 +525,10 @@ export default function Solitaire({ userId, initialStats }: Props) {
     if (!userId || !importOffer || importState.busy) return;
     const pending = importOffer;
     setImportState({ busy: true, message: null });
-    const result = await importBrowserGamesAction({ browserId: getBrowserId(), results: pending });
+    const result = await importBrowserGamesAction({ browserId: getBrowserId(), results: pending }).catch(() => ({
+      ok: false as const,
+      error: "You're offline. Connect to the internet to copy your games.",
+    }));
     if (!result.ok) {
       setImportState({ busy: false, message: result.error });
       return;
@@ -482,7 +550,12 @@ export default function Solitaire({ userId, initialStats }: Props) {
 
   const saveDisplayName = async (name: string): Promise<string | null> => {
     const pending = userId ? [] : getLocalDaily().results.filter((r) => r.day === today);
-    const result = await setDisplayNameAction({ name, today, results: pending });
+    let result: Awaited<ReturnType<typeof setDisplayNameAction>>;
+    try {
+      result = await setDisplayNameAction({ name, today, results: pending });
+    } catch {
+      return "You're offline. Connect to the internet to join the leaderboard.";
+    }
     if (!result.ok) return result.error;
     setDaily(fromServer(result.daily));
     setDailyLoaded(true);
@@ -1081,6 +1154,25 @@ export default function Solitaire({ userId, initialStats }: Props) {
         <p role="status" className="rounded-md bg-red-600/80 px-3 py-2 text-sm">
           {notice}
         </p>
+      )}
+
+      {!online ? (
+        <p role="status" className="anim-in flex items-center gap-2 rounded-md bg-amber-300/15 px-3 py-2 text-sm text-amber-50 ring-1 ring-amber-200/30">
+          <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-amber-300 motion-safe:animate-pulse" />
+          <span>
+            {syncNote ??
+              `You're offline. Keep playing: ${userId ? "results are saved on this device and added to your account when you reconnect" : "your games are saved in this browser"}. The leaderboard returns when you're back online.`}
+          </span>
+        </p>
+      ) : (
+        syncNote && (
+          <p role="status" className="anim-in flex items-center gap-2 rounded-md bg-sky-900/60 px-3 py-2 text-sm">
+            <span className="flex-1">{syncNote}</span>
+            <button onClick={() => setSyncNote(null)} className="text-white/60 transition hover:text-white active:scale-90" aria-label="Dismiss">
+              ✕
+            </button>
+          </p>
+        )
       )}
 
       <div className="relative" ref={boardRef}>
